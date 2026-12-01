@@ -65,13 +65,14 @@ async function anilist(query, variables) {
   if (j.errors) throw new Error(j.errors[0].message);
   return j.data;
 }
-const FIELDS = 'id title{romaji english} coverImage{large} description(asHtml:false) episodes status nextAiringEpisode{episode} seasonYear averageScore format';
+const FIELDS = 'id title{romaji english} coverImage{large} bannerImage description(asHtml:false) episodes status nextAiringEpisode{episode} seasonYear averageScore format';
 function slim(m) {
   const eps = m.episodes || (m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : 0);
   return {
     id: m.id,
     title: (m.title && (m.title.english || m.title.romaji)) || 'Untitled',
     cover: '/img?u=' + encodeURIComponent((m.coverImage && m.coverImage.large) || ''),
+    banner: m.bannerImage || '',
     desc: (m.description || '').replace(/<[^>]+>/g, '').slice(0, 700),
     episodes: eps, year: m.seasonYear, score: m.averageScore, status: m.status, format: m.format
   };
