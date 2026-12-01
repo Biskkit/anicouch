@@ -15,7 +15,7 @@
   try { base = localStorage.getItem('hub') || ''; } catch (e) {}
   var av = (window.webapis && window.webapis.avplay) || null;
 
-  var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null;
+  var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null, detailScrollHandler = null;
   var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
             menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0 };
 
@@ -130,7 +130,10 @@
   }
 
   // ---------- screens ----------
-  function clear() { screenEl.innerHTML = ''; screenEl.scrollTop = 0; cur = null; detailScrollEl = null; }
+  function clear() {
+    if (detailScrollHandler) { screenEl.removeEventListener('scroll', detailScrollHandler); detailScrollHandler = null; }
+    screenEl.innerHTML = ''; screenEl.scrollTop = 0; cur = null; detailScrollEl = null;
+  }
   function show(name, params, push) {
     if (push && view) { view.fi = focusIndex(); stack.push(view); }
     view = { name: name, params: params || {}, fi: 0 };
@@ -301,13 +304,69 @@
       var bottom = el('div', 'detail-bottom');
 
       // --- left: episode grid ---
+      var epsOuter = el('div', '');
+      epsOuter.style.cssText = 'flex:1;min-width:0;position:relative;height:100%';
       var epsCol = el('div', 'eps-col');
       epsCol.appendChild(el('div', 'eps-label', 'Episodes'));
+
+      var cap = n;
+      var startEp = pr ? pr.episode : 1;
+      var CHUNK = 100, activeChunk = 0;
+      var chunkRow = null, chunkBtns = [];
       var eps = el('div', 'eps');
+
+      function renderChunk(idx) {
+        activeChunk = idx;
+        chunkBtns.forEach(function (b, i) {
+          b.classList.toggle('active', i === idx);
+        });
+        eps.innerHTML = '';
+        var start = idx * CHUNK + 1;
+        var end = Math.min(start + CHUNK - 1, cap);
+        for (var i = start; i <= end; i++) {
+          (function (ep) {
+            var b = el('div', 'ep f' + (pr && ep < pr.episode ? ' seen' : ''), String(ep));
+            b.onclick = function () { playEpisode(a, ep); };
+            b.addEventListener('focus', function () { updatePreview(ep); }, true);
+            b.addEventListener('mouseover', function () { updatePreview(ep); }, false);
+            eps.appendChild(b);
+          })(i);
+        }
+        epsCol.scrollTop = 0;
+        updateFades();
+      }
+
+      if (cap > CHUNK) {
+        chunkRow = el('div', 'chunk-row');
+        for (var ci = 0; ci * CHUNK < cap; ci++) {
+          (function (idx) {
+            var start = idx * CHUNK + 1;
+            var end = Math.min(start + CHUNK - 1, cap);
+            var b = el('div', 'chunk-btn f', start + '–' + end);
+            b.onclick = function () { renderChunk(idx); };
+            chunkBtns.push(b);
+            chunkRow.appendChild(b);
+          })(ci);
+        }
+        epsCol.appendChild(chunkRow);
+      }
+
       epsCol.appendChild(eps);
-      epsCol.appendChild(el('div', 'eps-fade'));
-      bottom.appendChild(epsCol);
+      var fadeTop = el('div', 'eps-fade-top');
+      var fadeBot = el('div', 'eps-fade');
+      fadeTop.style.opacity = '0';
+      epsOuter.appendChild(epsCol);
+      epsOuter.appendChild(fadeTop);
+      epsOuter.appendChild(fadeBot);
       detailScrollEl = epsCol;
+      function updateFades() {
+        var atTop = epsCol.scrollTop < 10;
+        var atBot = epsCol.scrollTop + epsCol.clientHeight >= epsCol.scrollHeight - 10;
+        fadeTop.style.opacity = atTop ? '0' : '1';
+        fadeBot.style.opacity = atBot ? '0' : '1';
+      }
+      epsCol.addEventListener('scroll', updateFades);
+      bottom.appendChild(epsOuter);
 
       // --- right: preview panel ---
       var preview = el('div', 'ep-preview');
@@ -338,21 +397,10 @@
         infoDesc.textContent = m2.description || '';
       }
 
-      // build episode buttons
-      var cap = Math.min(n, 1000);
-      var startEp = pr ? pr.episode : 1;
+      // render the starting chunk and set initial preview
+      var startChunk = pr ? Math.floor((pr.episode - 1) / CHUNK) : 0;
+      renderChunk(startChunk);
       updatePreview(startEp);
-
-      for (var i = 1; i <= cap; i++) {
-        (function (ep) {
-          var b = el('div', 'ep f' + (pr && ep < pr.episode ? ' seen' : ''), String(ep));
-          b.onclick = function () { playEpisode(a, ep); };
-          b.addEventListener('focus', function () { updatePreview(ep); }, true);
-          b.addEventListener('mouseover', function () { updatePreview(ep); }, false);
-          eps.appendChild(b);
-        })(i);
-      }
-
       focusFirst();
 
       // fetch episode metadata in background

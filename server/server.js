@@ -232,13 +232,19 @@ const server = http.createServer(async (req, res) => {
 
     m = p.match(/^\/api\/episodes\/(\d+)$/);
     if (m) {
-      const r = await fetch(`http://127.0.0.1:8000/episodes/${m[1]}`);
-      const data = await r.json();
-      const prov = data.providers || {};
-      const pName = Object.keys(prov)[0];
-      const eps = (prov[pName] && prov[pName].episodes) || {};
-      const list = eps.sub || eps.dub || [];
-      return json(res, { episodes: list });
+      try {
+        const r = await fetch(`http://127.0.0.1:8000/episodes/${m[1]}`);
+        if (!r.ok) { console.error('Python API /episodes returned', r.status); return json(res, { episodes: [] }); }
+        const data = await r.json();
+        const prov = data.providers || {};
+        const pName = Object.keys(prov)[0];
+        const eps = (prov[pName] && prov[pName].episodes) || {};
+        const list = eps.sub || eps.dub || [];
+        return json(res, { episodes: list });
+      } catch (e) {
+        console.error('Python API /episodes error:', e.message);
+        return json(res, { episodes: [] });
+      }
     }
 
     if (p === '/api/continue') {
