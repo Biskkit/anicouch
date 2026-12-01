@@ -181,7 +181,9 @@
     clear();
     var tok = view;
     var h = el('div', 'head');
-    h.appendChild(el('div', 'logo', 'AniCouch'));
+    var logo = document.createElement('img');
+    logo.src = 'logo.png'; logo.className = 'logo'; logo.alt = 'AniCouch';
+    h.appendChild(logo);
     var bar = el('div', 'bar');
     bar.appendChild(btn('Search', function () { show('search', {}, true); }));
     bar.appendChild(btn('Test stream', function () { playTest(); }));
