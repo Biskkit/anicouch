@@ -219,6 +219,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (p === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(adminPage()); }
+    if (p === '/discover') { res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); return res.end(JSON.stringify({ anicouch: true })); }
     if (p === '/api/ping') return json(res, { ok: true, provider: provider.name });
     if (p === '/api/trending') return json(res, await trending());
     if (p === '/api/search') return json(res, await search(q.get('q') || ''));
@@ -294,6 +295,13 @@ const server = http.createServer(async (req, res) => {
     if (m) return relay(req, res, m[1], unb64(m[2]), origin, false);
     m = p.match(/^\/sub\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
     if (m) return relay(req, res, m[1], unb64(m[2]), origin, true);
+
+    if (p === '/AniCouch.wgt') {
+      const wgt = path.join(__dirname, '..', 'AniCouch.wgt');
+      if (!fs.existsSync(wgt)) { res.writeHead(404); return res.end('WGT not found'); }
+      res.writeHead(200, { 'content-type': 'application/widget', 'content-disposition': 'attachment; filename="AniCouch.wgt"' });
+      return fs.createReadStream(wgt).pipe(res);
+    }
 
     if (p === '/img' || p === '/proxy') {
       const target = new URL(q.get('u') || 'http://x');

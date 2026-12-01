@@ -79,6 +79,7 @@
     cur = e;
     if (!e) return;
     e.classList.add('focus');
+    if (e._onFocus) e._onFocus();
     ensureVisible(e);
   }
   function focusFirst() {
@@ -163,27 +164,95 @@
   renders.setup = function (p) {
     clear();
     var s = el('div', 'sec');
-    s.appendChild(el('h1', null, 'AniCouch server'));
-    s.appendChild(el('div', 'muted', 'Run the server on your PC. It prints an address like 192.168.1.50:8080'));
-    var inp = document.createElement('input');
-    inp.className = 'f big'; inp.type = 'text'; inp.placeholder = '192.168.1.50:8080';
-    inp.value = base.replace(/^https?:\/\//, '');
-    s.appendChild(inp);
-    var msg = el('div', 'muted', p.err ? ('Problem: ' + p.err) : '');
-    var go = btn('Save and connect', function () {
-      var v = inp.value.replace(/\s+/g, '');
-      if (!v) { msg.textContent = 'Enter an address first'; return; }
-      var cand = (/^https?:\/\//i.test(v) ? v : 'http://' + v).replace(/\/+$/, '');
-      var old = base; base = cand; msg.textContent = 'Connecting...';
-      xhr('GET', '/api/ping', null, function (err) {
-        if (err) { base = old; msg.textContent = 'Cannot reach ' + cand; return; }
-        try { localStorage.setItem('hub', cand); } catch (e) {}
-        stack = []; view = null; show('home');
-      });
-    });
-    s.appendChild(go); s.appendChild(msg);
     screenEl.appendChild(s);
-    focusFirst();
+
+    function onFound(url) {
+      base = url;
+      try { localStorage.setItem('hub', url); } catch (e) {}
+      stack = []; view = null; show('home');
+    }
+
+    function tryOne(url, onOk, onFail) {
+      var x = new XMLHttpRequest();
+      x.open('GET', url + '/discover', true);
+      x.timeout = 2000;
+      x.onload = function () {
+        try { var d = JSON.parse(x.responseText); if (d.anicouch) { onOk(); return; } } catch (e) {}
+        onFail();
+      };
+      x.onerror = x.ontimeout = function () { onFail(); };
+      x.send();
+    }
+
+    function fullScan() {
+      var found = false;
+      var pending = 254;
+      for (var i = 1; i <= 254; i++) {
+        (function (ip) {
+          var x = new XMLHttpRequest();
+          x.open('GET', 'http://192.168.1.' + ip + ':8080/discover', true);
+          x.timeout = 2000;
+          x.onload = function () {
+            if (found) return;
+            try { var d = JSON.parse(x.responseText); if (d.anicouch) { found = true; onFound('http://192.168.1.' + ip + ':8080'); return; } } catch (e) {}
+            if (--pending === 0) showManual('Server not found automatically. Enter the address:');
+          };
+          x.onerror = x.ontimeout = function () {
+            if (found) return;
+            if (--pending === 0) showManual('Server not found automatically. Enter the address:');
+          };
+          x.send();
+        })(i);
+      }
+    }
+
+    function startScan() {
+      if (base) {
+        tryOne(base, function () { onFound(base); }, function () { fullScan(); });
+      } else {
+        fullScan();
+      }
+    }
+
+    function showManual(hint) {
+      setFocus(null);
+      s.innerHTML = '';
+      s.appendChild(el('h1', null, 'AniCouch server'));
+      s.appendChild(el('div', 'muted', hint || 'Enter your server address'));
+      var inp = document.createElement('input');
+      inp.className = 'f big'; inp.type = 'text'; inp.placeholder = '192.168.1.50:8080';
+      inp.value = base.replace(/^https?:\/\//, '');
+      s.appendChild(inp);
+      var msg = el('div', 'muted', '');
+      var go = btn('Save and connect', function () {
+        var v = inp.value.replace(/\s+/g, '');
+        if (!v) { msg.textContent = 'Enter an address first'; return; }
+        var cand = (/^https?:\/\//i.test(v) ? v : 'http://' + v).replace(/\/+$/, '');
+        var old = base; base = cand; msg.textContent = 'Connecting...';
+        xhr('GET', '/api/ping', null, function (err) {
+          if (err) { base = old; msg.textContent = 'Cannot reach ' + cand; return; }
+          try { localStorage.setItem('hub', cand); } catch (e) {}
+          stack = []; view = null; show('home');
+        });
+      });
+      var retry = btn('Scan again', function () { showScanning(); startScan(); });
+      s.appendChild(go); s.appendChild(retry); s.appendChild(msg);
+      focusFirst();
+    }
+
+    function showScanning() {
+      setFocus(null);
+      s.innerHTML = '';
+      s.appendChild(el('h1', null, 'AniCouch'));
+      s.appendChild(el('div', 'muted', 'Searching for server on your network...'));
+    }
+
+    if (p.manual) {
+      showManual(p.err ? ('Problem: ' + p.err) : '');
+    } else {
+      showScanning();
+      startScan();
+    }
   };
 
   renders.home = function () {
@@ -195,7 +264,7 @@
     h.appendChild(logo);
     var bar = el('div', 'bar');
     bar.appendChild(btn('Search', function () { show('search', {}, true); }));
-    bar.appendChild(btn('Server', function () { show('setup', {}, true); }));
+    bar.appendChild(btn('Server', function () { show('setup', { manual: true }, true); }));
     h.appendChild(bar);
     screenEl.appendChild(h);
     var cont = el('div', 'sec'), tr = el('div', 'sec');
@@ -327,7 +396,7 @@
           (function (ep) {
             var b = el('div', 'ep f' + (pr && ep < pr.episode ? ' seen' : ''), String(ep));
             b.onclick = function () { playEpisode(a, ep); };
-            b.addEventListener('focus', function () { updatePreview(ep); }, true);
+            b._onFocus = function () { updatePreview(ep); };
             b.addEventListener('mouseover', function () { updatePreview(ep); }, false);
             eps.appendChild(b);
           })(i);
@@ -495,6 +564,7 @@
     try {
       av.open(info.url);
       av.setDisplayRect(0, 0, 1920, 1080);
+      av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
       av.setListener({
         onbufferingstart: function () { $('buf').style.display = 'block'; },
         onbufferingprogress: function () {},
@@ -645,7 +715,7 @@
   if (!base) { show('setup', {}); }
   else {
     xhr('GET', '/api/ping', null, function (err) {
-      if (err) show('setup', { err: err }); else show('home');
+      if (err) show('setup', { manual: true, err: err }); else show('home');
     });
   }
 })();

@@ -15,6 +15,10 @@ venv/
 dist/
 build/
 
+# Certificates (contain private keys)
+certificates/author.p12
+certificates/*.pwd
+
 # Env / secrets
 .env
 .env.local
@@ -33,6 +37,9 @@ Thumbs.db
 # Logs
 *.log
 *.wgt
+
+# Runtime data
+server/data.json
 
 certificates/
 .venv-linux/

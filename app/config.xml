@@ -5,7 +5,7 @@
   <feature name="http://tizen.org/feature/screen.size.all"/>
   <icon src="logo.png"/>
   <name>AniCouch</name>
-  <tizen:profile name="tv"/>
+  <tizen:profile name="tv-samsung"/>
   <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable" encryption="disable" install-location="auto" hwkey-event="enable"/>
   <access origin="*" subdomains="true"/>
   <tizen:privilege name="http://tizen.org/privilege/internet"/>
