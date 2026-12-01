@@ -619,9 +619,10 @@
           onstreamcompleted: function () { nextEpisode(true); },
           onevent: function () {},
           onerror: function (e) {
-            if (e === 'PLAYER_ERROR_NOT_SUPPORTED_FORMAT' && P.urlIdx < P.urls.length - 1) {
+            var retryable = e === 'PLAYER_ERROR_NOT_SUPPORTED_FORMAT' || e === 'PLAYER_ERROR_CONNECTION_FAILED';
+            if (retryable && P.urlIdx < P.urls.length - 1) {
               P.urlIdx++;
-              toast('Source ' + P.urlIdx + ' unsupported, trying ' + (P.urlIdx + 1) + ' of ' + P.urls.length + '...', 2500);
+              toast('Source ' + P.urlIdx + ' failed (' + e.replace('PLAYER_ERROR_', '') + '), trying ' + (P.urlIdx + 1) + ' of ' + P.urls.length + '...', 2500);
               trySource();
               return;
             }
@@ -711,6 +712,20 @@
     P.audio.forEach(function (t) {
       P.mitems.push({ label: 'Audio: ' + t.label, act: (function (idx) { return function () { try { av.setSelectTrack('AUDIO', idx); } catch (e) {} }; })(t.index) });
     });
+    if (P.dubUrls.length && P.track !== 'dub') {
+      P.mitems.push({ label: 'Switch to Dub', act: function () {
+        P.track = 'dub'; P.urls = P.dubUrls; P.urlIdx = 0;
+        try { av.setSilentSubtitle(true); } catch (e) {}
+        showSub('');
+        if (P._trySource) P._trySource();
+      }});
+    }
+    if (P.subUrls.length && P.track === 'dub') {
+      P.mitems.push({ label: 'Switch to Sub', act: function () {
+        P.track = 'sub'; P.urls = P.subUrls; P.urlIdx = 0;
+        if (P._trySource) P._trySource();
+      }});
+    }
     P.mitems.push({ label: 'Subtitles: Off', act: function () { try { av.setSilentSubtitle(true); } catch (e) {} showSub(''); } });
     P.text.forEach(function (t) {
       P.mitems.push({ label: 'Subtitles: ' + t.label, act: (function (idx) { return function () { try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', idx); } catch (e) {} }; })(t.index) });
