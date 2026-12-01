@@ -99,25 +99,20 @@
       if (e === cur) continue;
       var r = rects[i];
       if (r.width === 0) continue;
-      var x = r.left + r.width / 2, y = r.top + r.height / 2, gap, off, ov;
-      if (dir === 'right') {
-        if (x <= cx + 2) continue;
-        gap = Math.max(0, r.left - cr.right); off = Math.abs(y - cy);
-        ov = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top);
-      } else if (dir === 'left') {
-        if (x >= cx - 2) continue;
-        gap = Math.max(0, cr.left - r.right); off = Math.abs(y - cy);
-        ov = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top);
-      } else if (dir === 'down') {
-        if (y <= cy + 2) continue;
-        gap = Math.max(0, r.top - cr.bottom); off = Math.abs(x - cx);
-        ov = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+      var x = r.left + r.width / 2, y = r.top + r.height / 2, gap, edge, ctr;
+      if (dir === 'right' || dir === 'left') {
+        if (dir === 'right' ? x <= cx + 2 : x >= cx - 2) continue;
+        gap = dir === 'right' ? Math.max(0, r.left - cr.right) : Math.max(0, cr.left - r.right);
+        edge = Math.max(0, r.top - cr.bottom, cr.top - r.bottom);
+        ctr = Math.abs(y - cy);
       } else {
-        if (y >= cy - 2) continue;
-        gap = Math.max(0, cr.top - r.bottom); off = Math.abs(x - cx);
-        ov = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+        if (dir === 'down' ? y <= cy + 2 : y >= cy - 2) continue;
+        gap = dir === 'down' ? Math.max(0, r.top - cr.bottom) : Math.max(0, cr.top - r.bottom);
+        // edge distance, not center distance: wide elements (e.g. stretched Continue button) shouldn't be penalised
+        edge = Math.max(0, r.left - cr.right, cr.left - r.right);
+        ctr = Math.abs(x - cx);
       }
-      var score = gap * 4 + off + (ov > 0 ? 0 : 1000);
+      var score = gap * 4 + edge + ctr * 0.1;
       if (score < bs) { bs = score; best = e; }
     }
     if (best) setFocus(best);
@@ -583,6 +578,8 @@
     P.on = true; P.anime = a; P.ep = ep; P.dur = 0; P.pos = info.resume || 0;
     P.paused = false; P.menu = false; P.lastSave = P.pos;
     P.scrubbing = false; P.seekPos = 0; _lastCPT = -1; _seekWasPaused = false;
+    P.urls = info.urls || [info.url];
+    P.urlIdx = 0;
     document.body.className = 'playing';
     screenEl.style.display = 'none';
     $('player').style.display = 'block';
@@ -590,37 +587,50 @@
     $('buf').style.display = 'block';
     $('otitle').textContent = a.title + '   -   Episode ' + ep;
     showSub(''); showOsd();
-    try { av.stop(); } catch (e) {}
-    try { av.close(); } catch (e) {}
-    try {
-      av.open(info.url);
-      av.setDisplayRect(0, 0, 1920, 1080);
-      av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
-      av.setListener({
-        onbufferingstart: function () { $('buf').style.display = 'block'; },
-        onbufferingprogress: function () {},
-        onbufferingcomplete: function () { $('buf').style.display = 'none'; },
-        oncurrentplaytime: function (ms) {
-          P.pos = ms;
-          if (P.paused && !P.scrubbing && ms > _lastCPT) {
-            try { av.pause(); } catch (e) {}
-          }
-          _lastCPT = ms;
-          if (!P.dur) { try { P.dur = av.getDuration(); } catch (e) {} }
-          if ($('osd').style.display === 'block') updateOsd();
-          if (Math.abs(ms - P.lastSave) > 15000) { P.lastSave = ms; saveProgress(false); }
-        },
-        onstreamcompleted: function () { nextEpisode(true); },
-        onevent: function () {},
-        onerror: function (e) { fail('Playback error: ' + e); },
-        onsubtitlechange: function () {}
-      });
-      av.prepareAsync(function () {
-        try { P.dur = av.getDuration(); } catch (e) {}
-        var go = function () { try { av.play(); } catch (e) {} readTracks(); $('buf').style.display = 'none'; };
-        if (info.resume > 5000) av.seekTo(info.resume, go, go); else go();
-      }, function (e) { fail('Could not open stream: ' + e); });
-    } catch (e) { fail('Player error: ' + e); }
+    function trySource() {
+      var url = P.urls[P.urlIdx];
+      try { av.stop(); } catch (e) {}
+      try { av.close(); } catch (e) {}
+      try {
+        av.open(url);
+        av.setDisplayRect(0, 0, 1920, 1080);
+        av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+        av.setListener({
+          onbufferingstart: function () { $('buf').style.display = 'block'; },
+          onbufferingprogress: function () {},
+          onbufferingcomplete: function () { $('buf').style.display = 'none'; },
+          oncurrentplaytime: function (ms) {
+            P.pos = ms;
+            if (P.paused && !P.scrubbing && ms > _lastCPT) {
+              try { av.pause(); } catch (e) {}
+            }
+            _lastCPT = ms;
+            if (!P.dur) { try { P.dur = av.getDuration(); } catch (e) {} }
+            if ($('osd').style.display === 'block') updateOsd();
+            if (Math.abs(ms - P.lastSave) > 15000) { P.lastSave = ms; saveProgress(false); }
+          },
+          onstreamcompleted: function () { nextEpisode(true); },
+          onevent: function () {},
+          onerror: function (e) {
+            if (e === 'PLAYER_ERROR_NOT_SUPPORTED_FORMAT' && P.urlIdx < P.urls.length - 1) {
+              P.urlIdx++;
+              toast('Source ' + P.urlIdx + ' unsupported, trying ' + (P.urlIdx + 1) + ' of ' + P.urls.length + '...', 2500);
+              trySource();
+              return;
+            }
+            fail('Playback error: ' + e);
+          },
+          onsubtitlechange: function () {}
+        });
+        av.prepareAsync(function () {
+          try { P.dur = av.getDuration(); } catch (e) {}
+          var go = function () { try { av.play(); } catch (e) {} readTracks(); $('buf').style.display = 'none'; };
+          var resumePos = P.pos > 5000 ? P.pos : (info.resume || 0);
+          if (resumePos > 5000) av.seekTo(resumePos, go, go); else go();
+        }, function (e) { fail('Could not open stream: ' + e); });
+      } catch (e) { fail('Player error: ' + e); }
+    }
+    trySource();
   }
   function fail(msg) { exitPlayer(false); toast(msg, 7000); }
   function exitPlayer(save) {
