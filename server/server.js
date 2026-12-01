@@ -293,7 +293,8 @@ const server = http.createServer(async (req, res) => {
       };
       const order = stream.preferred === 'dub' ? ['dub', 'sub'] : ['sub', 'dub'];
       return json(res, {
-        tracks: order.filter(n => stream[n] && stream[n].length).map(n => ({ name: n, sources: stream[n].map(relaySource) }))
+        tracks: order.filter(n => stream[n] && stream[n].length).map(n => ({ name: n, sources: stream[n].map(relaySource) })),
+        skip: stream.skip || []
       });
     }
 

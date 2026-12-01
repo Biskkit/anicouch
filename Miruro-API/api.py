@@ -183,4 +183,7 @@ async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):
 
     if not sub_streams and not dub_streams:
         raise HTTPException(status_code=404, detail="No direct stream found in play response")
-    return {"sub": sub_streams, "dub": dub_streams}
+    # intro/outro times (seconds); the tracks agree, so the first track that has them is enough
+    skip_times = next((t["skip_times"] for t in all_tracks if t.get("skip_times")), [])
+    skip = [{"kind": k["kind"], "start": k["start"], "end": k["end"]} for k in skip_times]
+    return {"sub": sub_streams, "dub": dub_streams, "skip": skip}

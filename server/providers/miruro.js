@@ -41,6 +41,6 @@ module.exports = {
     const dub = w.dub || [];
     if (!sub.length && !dub.length) throw new Error('No direct HLS stream returned from /' + epId);
 
-    return { preferred: CATEGORY === 'dub' ? 'dub' : 'sub', sub: sub, dub: dub };
+    return { preferred: CATEGORY === 'dub' ? 'dub' : 'sub', sub: sub, dub: dub, skip: w.skip || [] };
   }
 };
