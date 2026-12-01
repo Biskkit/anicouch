@@ -18,7 +18,7 @@
   var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null, detailScrollHandler = null;
   var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
             menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0,
-            urls: [], subUrls: [], dubUrls: [], track: 'sub', _trySource: null };
+            tracks: [], track: null, srcIdx: 0, subs: [], subSel: -1, cues: [], cueText: '', subReq: 0 };
 
   // ---------- helpers ----------
   function el(tag, cls, text) {
@@ -521,6 +521,50 @@
     for (var i = 0; i < lines.length; i++) { if (i) s.appendChild(document.createElement('br')); s.appendChild(document.createTextNode(lines[i])); }
     if (dur) P.subT = setTimeout(function () { s.innerHTML = ''; }, dur);
   }
+  function parseSrt(text) {
+    var cues = [], blocks = String(text).replace(/\r/g, '').split(/\n\n+/);
+    var time = /(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)/;
+    function toMs(m, i) { return ((+m[i] * 60 + +m[i + 1]) * 60 + +m[i + 2]) * 1000 + +m[i + 3]; }
+    for (var i = 0; i < blocks.length; i++) {
+      var lines = blocks[i].split('\n');
+      for (var j = 0; j < lines.length; j++) {
+        var m = time.exec(lines[j]);
+        if (!m) continue;
+        cues.push({ start: toMs(m, 1), end: toMs(m, 5), text: lines.slice(j + 1).join('\n').replace(/\{[^}]*\}/g, '') });
+        break;
+      }
+    }
+    return cues;
+  }
+  function selectSub(i) {
+    var req = ++P.subReq;
+    P.subSel = i; P.cues = []; P.cueText = '';
+    showSub('');
+    if (i < 0 || !P.subs[i]) return;
+    var x = new XMLHttpRequest();
+    x.open('GET', P.subs[i].url);
+    x.timeout = 25000;
+    x.onload = function () {
+      if (req !== P.subReq) return;
+      if (x.status === 200) P.cues = parseSrt(x.responseText);
+      if (!P.cues.length) toast('Could not load subtitles: ' + P.subs[i].label, 4000);
+    };
+    x.onerror = x.ontimeout = function () { if (req === P.subReq) toast('Could not load subtitles', 4000); };
+    x.send();
+  }
+  function drawCue(ms) {
+    if (P.subSel < 0) return;
+    var active = [];
+    for (var i = 0; i < P.cues.length; i++) {
+      if (ms >= P.cues[i].start && ms < P.cues[i].end) active.push(P.cues[i].text);
+    }
+    var text = active.join('\n');
+    if (text !== P.cueText) { P.cueText = text; showSub(text); }
+  }
+  function playTrack(track) {
+    P.track = track; P.srcIdx = 0; P.paused = false;
+    if (P._trySource) P._trySource();
+  }
   var _bigT;
   function showBigIcon(paused, persist) {
     var p = $('pbig');
@@ -579,11 +623,9 @@
     P.on = true; P.anime = a; P.ep = ep; P.dur = 0; P.pos = info.resume || 0;
     P.paused = false; P.menu = false; P.lastSave = P.pos;
     P.scrubbing = false; P.seekPos = 0; _lastCPT = -1; _seekWasPaused = false;
-    P.urls = info.urls || [info.url];
-    P.subUrls = info.subUrls || P.urls;
-    P.dubUrls = info.dubUrls || [];
-    P.track = info.track || 'sub';
-    P.urlIdx = 0;
+    P.tracks = info.tracks || [];
+    P.track = P.tracks[0]; P.srcIdx = 0;
+    if (!P.track) { P.on = false; toast('No playable stream found', 6000); return; }
     document.body.className = 'playing';
     screenEl.style.display = 'none';
     $('player').style.display = 'block';
@@ -592,16 +634,15 @@
     $('otitle').textContent = a.title + '   -   Episode ' + ep;
     showSub(''); showOsd();
     function trySource() {
-      var url = P.urls[P.urlIdx];
+      var source = P.track.sources[P.srcIdx];
+      P.subs = source.subtitles;
+      selectSub(P.track.name === 'sub' && P.subs.length ? 0 : -1);
       try { av.stop(); } catch (e) {}
       try { av.close(); } catch (e) {}
       try {
-        av.open(url);
+        av.open(source.url);
         av.setDisplayRect(0, 0, 1920, 1080);
         av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
-        if (P.track !== 'dub' && info.subtitles && info.subtitles.length) {
-          try { av.addSubtitleLanguage(info.subtitles[0].url); } catch (e) {}
-        }
         av.setListener({
           onbufferingstart: function () { $('buf').style.display = 'block'; },
           onbufferingprogress: function () {},
@@ -613,6 +654,7 @@
             }
             _lastCPT = ms;
             if (!P.dur) { try { P.dur = av.getDuration(); } catch (e) {} }
+            drawCue(ms);
             if ($('osd').style.display === 'block') updateOsd();
             if (Math.abs(ms - P.lastSave) > 15000) { P.lastSave = ms; saveProgress(false); }
           },
@@ -620,21 +662,21 @@
           onevent: function () {},
           onerror: function (e) {
             var retryable = e === 'PLAYER_ERROR_NOT_SUPPORTED_FORMAT' || e === 'PLAYER_ERROR_CONNECTION_FAILED';
-            if (retryable && P.urlIdx < P.urls.length - 1) {
-              P.urlIdx++;
-              toast('Source ' + P.urlIdx + ' failed (' + e.replace('PLAYER_ERROR_', '') + '), trying ' + (P.urlIdx + 1) + ' of ' + P.urls.length + '...', 2500);
+            var total = P.track.sources.length;
+            if (retryable && P.srcIdx < total - 1) {
+              P.srcIdx++;
+              toast('Source ' + P.srcIdx + ' failed (' + e.replace('PLAYER_ERROR_', '') + '), trying ' + (P.srcIdx + 1) + ' of ' + total + '...', 2500);
               trySource();
               return;
             }
             fail('Playback error: ' + e);
           },
-          onsubtitlechange: function (dur, text) { showSub(text || '', dur || 3000); }
+          onsubtitlechange: function (dur, text) { if (P.subSel === -2) showSub(text || '', dur || 3000); }
         });
         av.prepareAsync(function () {
           try { P.dur = av.getDuration(); } catch (e) {}
           var go = function () {
             try { av.play(); } catch (e) {}
-            try { av.setSilentSubtitle(P.track === 'dub'); } catch (e) {}
             readTracks(); $('buf').style.display = 'none';
           };
           var resumePos = P.pos > 5000 ? P.pos : (info.resume || 0);
@@ -712,23 +754,19 @@
     P.audio.forEach(function (t) {
       P.mitems.push({ label: 'Audio: ' + t.label, act: (function (idx) { return function () { try { av.setSelectTrack('AUDIO', idx); } catch (e) {} }; })(t.index) });
     });
-    if (P.dubUrls.length && P.track !== 'dub') {
-      P.mitems.push({ label: 'Switch to Dub', act: function () {
-        P.track = 'dub'; P.urls = P.dubUrls; P.urlIdx = 0;
-        try { av.setSilentSubtitle(true); } catch (e) {}
-        showSub('');
-        if (P._trySource) P._trySource();
-      }});
-    }
-    if (P.subUrls.length && P.track === 'dub') {
-      P.mitems.push({ label: 'Switch to Sub', act: function () {
-        P.track = 'sub'; P.urls = P.subUrls; P.urlIdx = 0;
-        if (P._trySource) P._trySource();
-      }});
-    }
-    P.mitems.push({ label: 'Subtitles: Off', act: function () { try { av.setSilentSubtitle(true); } catch (e) {} showSub(''); } });
+    P.tracks.forEach(function (t) {
+      if (t === P.track) return;
+      P.mitems.push({ label: 'Switch to ' + (t.name === 'dub' ? 'Dub' : 'Sub'), act: function () { playTrack(t); } });
+    });
+    P.mitems.push({ label: 'Subtitles: Off', act: function () { selectSub(-1); } });
+    P.subs.forEach(function (s, i) {
+      P.mitems.push({ label: 'Subtitles: ' + s.label, act: function () { selectSub(i); } });
+    });
     P.text.forEach(function (t) {
-      P.mitems.push({ label: 'Subtitles: ' + t.label, act: (function (idx) { return function () { try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', idx); } catch (e) {} }; })(t.index) });
+      P.mitems.push({ label: 'Subtitles (built-in): ' + t.label, act: function () {
+        selectSub(-1); P.subSel = -2;
+        try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', t.index); } catch (e) {}
+      } });
     });
     P.mi = 0; P.menu = true;
     drawMenu();

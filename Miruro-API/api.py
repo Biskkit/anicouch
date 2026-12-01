@@ -181,14 +181,6 @@ async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):
         sub_streams.extend(collect(tname))
     dub_streams = collect("dub")
 
-    primary = sub_streams if track != "dub" else dub_streams
-    if not primary and not dub_streams and not sub_streams:
+    if not sub_streams and not dub_streams:
         raise HTTPException(status_code=404, detail="No direct stream found in play response")
-    streams = primary or dub_streams or sub_streams
-    return {
-        "streams": streams,
-        "subStreams": sub_streams,
-        "dubStreams": dub_streams,
-        "subtitles": streams[0].get("subtitles", []),
-        "headers": streams[0].get("headers", {}),
-    }
+    return {"sub": sub_streams, "dub": dub_streams}
