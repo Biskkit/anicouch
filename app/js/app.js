@@ -662,7 +662,7 @@
     view.fi = focusIndex();
     P.on = true; P.anime = a; P.ep = ep; P.dur = 0; P.pos = info.resume || 0;
     P.paused = false; P.menu = false; P.lastSave = P.pos;
-    P.scrubbing = false; P.seekPos = 0; _lastCPT = -1; _seekWasPaused = false;
+    cancelScrub(); P.seekPos = 0; _lastCPT = -1;
     P.tracks = info.tracks || [];
     P.track = P.tracks[0]; P.srcIdx = 0;
     if (!P.track) { P.on = false; toast('No playable stream found', 6000); return; }
@@ -734,8 +734,9 @@
     if (save !== false) saveProgress(false);
     try { av.stop(); } catch (e) {}
     try { av.close(); } catch (e) {}
-    P.on = false; P.menu = false; P.scrubbing = false; P._trySource = null;
-    clearTimeout(P.hideT); clearTimeout(P.scrubT); clearTimeout(_bigT);
+    P.on = false; P.menu = false; P._trySource = null;
+    cancelScrub();
+    clearTimeout(P.hideT); clearTimeout(_bigT);
     $('pbig').className = '';
     document.body.className = '';
     $('player').style.display = 'none';
@@ -760,33 +761,54 @@
     a.progress = { episode: n, pos: 0 };
     playEpisode(a, n);
   }
-  var _seekWasPaused = false;
   var _lastCPT = -1;
-  function seek(ms) {
-    var target = Math.max(0, Math.min(P.dur || 0, (P.scrubbing ? P.seekPos : P.pos) + ms));
-    P.seekPos = target;
-    if (!P.scrubbing && P.paused) {
-      _seekWasPaused = true;
-      try { av.play(); } catch (e) {}
+  var scrubGen = 0, seekBusy = false, seekAgain = false;
+  function cancelScrub() {
+    scrubGen++; seekBusy = false; seekAgain = false;
+    clearTimeout(P.scrubT); P.scrubT = null; P.scrubbing = false;
+  }
+  // Scrubbing only moves the on-screen position; a seek is sent once the key presses stop.
+  // AVPlay refuses a seek made while another is running, so seeks go out one at a time.
+  // P.paused is the state to end in, so toggling pause mid-scrub is applied after the seek.
+  function commitScrub() {
+    clearTimeout(P.scrubT); P.scrubT = null; scrubRun = 0;
+    if (seekBusy) { seekAgain = true; return; }
+    seekBusy = true; seekAgain = false;
+    var gen = scrubGen, finished = false, guard;
+    function done() {
+      if (finished || gen !== scrubGen) return;
+      finished = true; clearTimeout(guard);
+      seekBusy = false;
+      if (seekAgain) { commitScrub(); return; }
+      if (P.scrubT) return; // more key presses came in; their own commit follows
+      P.scrubbing = false;
+      if (P.paused) { try { av.pause(); } catch (e) {} }
+      updateOsd();
     }
+    guard = setTimeout(done, 5000);
+    // seekTo resumes playback on Tizen even when paused, so the pause is re-applied in done()
+    if (P.paused) { try { av.play(); } catch (e) {} }
+    try { av.seekTo(P.seekPos, done, done); } catch (e) { done(); }
+  }
+  // the longer a key is pressed in one direction, the bigger each step: x1 for 4 presses, then x2, up to x6
+  var scrubRun = 0, scrubDir = 0;
+  function seek(ms) {
+    var dir = ms < 0 ? -1 : 1;
+    if (!P.scrubbing || dir !== scrubDir) scrubRun = 0;
+    scrubDir = dir; scrubRun++;
+    var step = ms * Math.min(6, 1 + Math.floor((scrubRun - 1) / 4));
+    P.seekPos = Math.max(0, Math.min(P.dur || 0, (P.scrubbing ? P.seekPos : P.pos) + step));
     P.scrubbing = true;
     clearTimeout(P.scrubT);
-    P.scrubT = setTimeout(function () {
-      P.scrubbing = false;
-      if (_seekWasPaused) { _seekWasPaused = false; try { av.pause(); } catch (e) {} }
-      updateOsd();
-    }, 900);
+    P.scrubT = setTimeout(commitScrub, 450);
     showOsd();
-    try { av.seekTo(target, function () {}, function () {}); } catch (e) {}
   }
   function togglePause() {
-    _seekWasPaused = false;
-    clearTimeout(P.scrubT);
-    P.scrubbing = false;
-    try {
-      if (P.paused) { av.play(); P.paused = false; showBigIcon(false, false); }
-      else { av.pause(); P.paused = true; showBigIcon(true, true); }
-    } catch (e) {}
+    P.paused = !P.paused;
+    showBigIcon(P.paused, P.paused);
+    // pausing mid-scrub waits for the seek, which re-applies it; playing is sent right away
+    try { if (!P.paused) av.play(); else if (!P.scrubbing) av.pause(); } catch (e) {}
+    if (P.scrubbing && P.scrubT) commitScrub();
     showOsd();
   }
   function openMenu() {
