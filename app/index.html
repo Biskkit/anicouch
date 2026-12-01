@@ -12,11 +12,19 @@
 <div id="player">
   <div id="sub"></div>
   <div id="buf">Buffering...</div>
+  <div id="pbig"><div id="pbig-bars"><div class="pbig-b"></div><div class="pbig-b"></div></div><div id="pbig-tri"></div></div>
   <div id="osd">
     <div id="otitle"></div>
-    <div id="obar"><div id="ofill"></div></div>
-    <div id="otime"></div>
-    <div id="ohint">LEFT/RIGHT seek  |  OK pause  |  UP audio and subtitles  |  CH+/CH- next/previous episode  |  BACK exit</div>
+    <div id="obar">
+      <div id="ofill"></div>
+      <div id="oknob"></div>
+      <div id="oscrub"><span id="oscrubtime"></span></div>
+    </div>
+    <div id="osd-row">
+      <div id="otime"></div>
+      <div id="ostate"></div>
+    </div>
+    <div id="ohint">&#8592;&#8594; &#177;10s &nbsp;&#183;&nbsp; OK pause &nbsp;&#183;&nbsp; UP audio &nbsp;&#183;&nbsp; CH&#177; episode &nbsp;&#183;&nbsp; BACK exit</div>
   </div>
   <div id="menu"></div>
 </div>

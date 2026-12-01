@@ -525,9 +525,27 @@
     for (var i = 0; i < lines.length; i++) { if (i) s.appendChild(document.createElement('br')); s.appendChild(document.createTextNode(lines[i])); }
     if (dur) P.subT = setTimeout(function () { s.innerHTML = ''; }, dur);
   }
+  var _bigT;
+  function showBigIcon(paused, persist) {
+    var p = $('pbig');
+    p.className = paused ? 'vis paused' : 'vis playing';
+    clearTimeout(_bigT);
+    if (!persist) _bigT = setTimeout(function () { p.className = ''; }, 900);
+  }
   function updateOsd() {
-    $('ofill').style.width = (P.dur ? Math.min(100, P.pos / P.dur * 100) : 0) + '%';
-    $('otime').textContent = fmt(P.pos) + ' / ' + fmt(P.dur) + (P.paused ? '   (paused)' : '');
+    var pct = P.dur ? Math.min(100, (P.scrubbing ? P.seekPos : P.pos) / P.dur * 100) : 0;
+    $('ofill').style.width = pct + '%';
+    $('oknob').style.left = pct + '%';
+    if (P.scrubbing && P.dur) {
+      var sb = $('oscrub');
+      sb.style.display = 'block';
+      sb.style.left = pct + '%';
+      $('oscrubtime').textContent = fmt(P.seekPos);
+    } else {
+      $('oscrub').style.display = 'none';
+    }
+    $('otime').textContent = fmt(P.pos) + '  /  ' + fmt(P.dur);
+    $('ostate').textContent = P.paused ? '⏸  PAUSED' : '';
   }
   function showOsd() {
     $('osd').style.display = 'block';
@@ -564,6 +582,7 @@
     view.fi = focusIndex();
     P.on = true; P.anime = a; P.ep = ep; P.dur = 0; P.pos = info.resume || 0;
     P.paused = false; P.menu = false; P.lastSave = P.pos;
+    P.scrubbing = false; P.seekPos = 0; _lastCPT = -1; _seekWasPaused = false;
     document.body.className = 'playing';
     screenEl.style.display = 'none';
     $('player').style.display = 'block';
@@ -583,6 +602,10 @@
         onbufferingcomplete: function () { $('buf').style.display = 'none'; },
         oncurrentplaytime: function (ms) {
           P.pos = ms;
+          if (P.paused && !P.scrubbing && ms > _lastCPT) {
+            try { av.pause(); } catch (e) {}
+          }
+          _lastCPT = ms;
           if (!P.dur) { try { P.dur = av.getDuration(); } catch (e) {} }
           if ($('osd').style.display === 'block') updateOsd();
           if (Math.abs(ms - P.lastSave) > 15000) { P.lastSave = ms; saveProgress(false); }
@@ -605,8 +628,9 @@
     if (save !== false) saveProgress(false);
     try { av.stop(); } catch (e) {}
     try { av.close(); } catch (e) {}
-    P.on = false; P.menu = false;
-    clearTimeout(P.hideT);
+    P.on = false; P.menu = false; P.scrubbing = false;
+    clearTimeout(P.hideT); clearTimeout(P.scrubT); clearTimeout(_bigT);
+    $('pbig').className = '';
     document.body.className = '';
     $('player').style.display = 'none';
     screenEl.style.display = 'block';
@@ -630,12 +654,33 @@
     a.progress = { episode: n, pos: 0 };
     playEpisode(a, n);
   }
+  var _seekWasPaused = false;
+  var _lastCPT = -1;
   function seek(ms) {
+    var target = Math.max(0, Math.min(P.dur || 0, (P.scrubbing ? P.seekPos : P.pos) + ms));
+    P.seekPos = target;
+    if (!P.scrubbing && P.paused) {
+      _seekWasPaused = true;
+      try { av.play(); } catch (e) {}
+    }
+    P.scrubbing = true;
+    clearTimeout(P.scrubT);
+    P.scrubT = setTimeout(function () {
+      P.scrubbing = false;
+      if (_seekWasPaused) { _seekWasPaused = false; try { av.pause(); } catch (e) {} }
+      updateOsd();
+    }, 900);
     showOsd();
-    try { if (ms > 0) av.jumpForward(ms); else av.jumpBackward(-ms); } catch (e) {}
+    try { av.seekTo(target, function () {}, function () {}); } catch (e) {}
   }
   function togglePause() {
-    try { if (P.paused) { av.play(); P.paused = false; } else { av.pause(); P.paused = true; } } catch (e) {}
+    _seekWasPaused = false;
+    clearTimeout(P.scrubT);
+    P.scrubbing = false;
+    try {
+      if (P.paused) { av.play(); P.paused = false; showBigIcon(false, false); }
+      else { av.pause(); P.paused = true; showBigIcon(true, true); }
+    } catch (e) {}
     showOsd();
   }
   function openMenu() {

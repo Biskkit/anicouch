@@ -76,16 +76,35 @@ input.f.focus{border-color:#a855f7;box-shadow:0 0 16px 2px rgba(168,85,247,.3)}
 .ep-info-title{font-size:24px;color:#e0e0f0;margin-bottom:8px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .ep-info-desc{font-size:20px;color:#666;line-height:28px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
 
-/* player OSD */
+/* player */
 #player{display:none;position:absolute;left:0;top:0;width:1920px;height:1080px}
-#sub{position:absolute;left:160px;right:160px;bottom:140px;text-align:center;font-size:46px;line-height:60px;color:#fff;text-shadow:0 2px 8px #000,0 0 8px #000}
+#sub{position:absolute;left:160px;right:160px;bottom:220px;text-align:center;font-size:46px;line-height:60px;color:#fff;text-shadow:0 2px 8px #000,0 0 8px #000}
 #buf{display:none;position:absolute;left:0;right:0;top:490px;text-align:center;font-size:40px;color:#a855f7;letter-spacing:3px}
-#osd{display:none;position:absolute;left:0;right:0;bottom:0;padding:36px 80px 44px;background:linear-gradient(transparent,rgba(0,0,0,.9))}
-#otitle{font-size:34px;margin-bottom:14px;color:#eee;font-weight:600}
-#obar{height:5px;background:#222;border-radius:3px;margin-bottom:14px}
-#ofill{height:5px;width:0;background:linear-gradient(to right,#7c3aed,#c084fc);border-radius:3px}
-#otime{font-size:24px;color:#888}
-#ohint{font-size:19px;color:#444;margin-top:8px}
+
+/* big center pause/play icon */
+#pbig{pointer-events:none;position:absolute;left:0;right:0;top:0;bottom:220px;display:-webkit-box;display:flex;-webkit-box-align:center;align-items:center;-webkit-box-pack:center;justify-content:center;opacity:0;-webkit-transition:opacity .22s;transition:opacity .22s}
+#pbig.vis{opacity:1}
+#pbig-bars{display:none;display:-webkit-box;display:flex}
+.pbig-b{width:28px;height:110px;background:rgba(255,255,255,.92);border-radius:6px;box-shadow:0 0 40px rgba(255,255,255,.25)}
+.pbig-b:first-child{margin-right:36px}
+#pbig-tri{display:none;width:0;height:0;border-style:solid;border-width:60px 0 60px 100px;border-color:transparent transparent transparent rgba(255,255,255,.92);margin-left:12px;-webkit-filter:drop-shadow(0 0 20px rgba(255,255,255,.3));filter:drop-shadow(0 0 20px rgba(255,255,255,.3))}
+#pbig.paused #pbig-bars{display:-webkit-box;display:flex}
+#pbig.paused #pbig-tri{display:none}
+#pbig.playing #pbig-bars{display:none}
+#pbig.playing #pbig-tri{display:block}
+
+/* OSD */
+#osd{display:none;position:absolute;left:0;right:0;bottom:0;padding:90px 90px 48px;background:-webkit-linear-gradient(top,transparent,rgba(0,0,0,.97) 40%);background:linear-gradient(transparent,rgba(0,0,0,.97) 40%)}
+#otitle{font-size:30px;margin-bottom:26px;color:#ddd;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#obar{position:relative;height:8px;background:rgba(255,255,255,.18);border-radius:4px;margin-bottom:24px}
+#ofill{height:8px;border-radius:4px;width:0;background:-webkit-linear-gradient(left,#7c3aed,#c084fc);background:linear-gradient(to right,#7c3aed,#c084fc)}
+#oknob{position:absolute;top:50%;left:0;width:26px;height:26px;border-radius:50%;background:#fff;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);box-shadow:0 0 16px 4px rgba(168,85,247,.85)}
+#oscrub{display:none;position:absolute;bottom:28px;-webkit-transform:translateX(-50%);transform:translateX(-50%);background:rgba(8,8,18,.96);border:2px solid rgba(168,85,247,.8);border-radius:8px;padding:8px 20px;white-space:nowrap}
+#oscrubtime{font-size:34px;color:#fff;font-weight:700}
+#osd-row{display:-webkit-box;display:flex;-webkit-box-align:center;align-items:center;-webkit-box-pack:justify;justify-content:space-between;margin-bottom:12px}
+#otime{font-size:28px;color:#bbb}
+#ostate{font-size:26px;color:#a855f7;font-weight:700;letter-spacing:1px}
+#ohint{font-size:18px;color:#383850}
 #menu{display:none;position:absolute;right:80px;top:140px;width:520px;background:rgba(8,8,18,.97);border:2px solid #2a2a44;border-radius:14px;padding:16px;box-shadow:0 8px 40px rgba(0,0,0,.8)}
 .mi{font-size:28px;padding:14px 20px;border-radius:8px;border:3px solid transparent;color:#bbb}
 .mi.sel{border-color:#a855f7;background:#15152a;color:#fff}
