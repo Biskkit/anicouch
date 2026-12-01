@@ -109,7 +109,9 @@ async def _fetch_raw_episodes(anilist_id: int) -> dict:
     ep_list = decode_octet_stream(r.content).get("data", [])
     items = [{"id": f"play/{catalog_id}/{ep['episode_number']}",
               "number": ep["episode_number"],
-              "title": ep.get("title")} for ep in ep_list]
+              "title": ep.get("title"),
+              "image": ep.get("thumbnail_url"),
+              "description": ep.get("synopsis")} for ep in ep_list]
     return {"providers": {"anikoto": {"episodes": {"sub": items}}}}
 
 @app.get("/episodes/{anilist_id}")

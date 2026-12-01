@@ -230,6 +230,17 @@ const server = http.createServer(async (req, res) => {
       return json(res, a);
     }
 
+    m = p.match(/^\/api\/episodes\/(\d+)$/);
+    if (m) {
+      const r = await fetch(`http://127.0.0.1:8000/episodes/${m[1]}`);
+      const data = await r.json();
+      const prov = data.providers || {};
+      const pName = Object.keys(prov)[0];
+      const eps = (prov[pName] && prov[pName].episodes) || {};
+      const list = eps.sub || eps.dub || [];
+      return json(res, { episodes: list });
+    }
+
     if (p === '/api/continue') {
       const list = Object.keys(db.progress).map(k => db.progress[k])
         .sort((a, b) => b.updated - a.updated).slice(0, 12);
@@ -278,9 +289,10 @@ const server = http.createServer(async (req, res) => {
     m = p.match(/^\/sub\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
     if (m) return relay(req, res, m[1], unb64(m[2]), origin, true);
 
-    if (p === '/img') {
+    if (p === '/img' || p === '/proxy') {
       const target = new URL(q.get('u') || 'http://x');
-      if (!/(^|\.)anilist\.co$/.test(target.hostname)) { res.writeHead(403); return res.end(); }
+      const allowed = /(^|\.)anilist\.co$/.test(target.hostname) || /(^|\.)tmdb\.org$/.test(target.hostname) || /(^|\.)image\.tmdb\.org$/.test(target.hostname);
+      if (!allowed) { res.writeHead(403); return res.end(); }
       const r = await fetch(target.href);
       const buf = Buffer.from(await r.arrayBuffer());
       res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'image/jpeg', 'cache-control': 'public, max-age=86400', 'content-length': buf.length });

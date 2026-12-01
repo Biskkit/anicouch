@@ -15,7 +15,7 @@
   try { base = localStorage.getItem('hub') || ''; } catch (e) {}
   var av = (window.webapis && window.webapis.avplay) || null;
 
-  var cur = null, stack = [], view = null, renders = {};
+  var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null;
   var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
             menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0 };
 
@@ -63,6 +63,12 @@
     return 0;
   }
   function ensureVisible(e) {
+    if (detailScrollEl) {
+      var r = e.getBoundingClientRect(), cr = detailScrollEl.getBoundingClientRect();
+      if (r.top < cr.top + 10) detailScrollEl.scrollTop -= (cr.top + 10 - r.top);
+      else if (r.bottom > cr.bottom - 10) detailScrollEl.scrollTop += (r.bottom - cr.bottom + 10);
+      return;
+    }
     var r = e.getBoundingClientRect();
     if (r.top + screenEl.scrollTop < 420) { screenEl.scrollTop = 0; return; }
     if (r.top < 140) screenEl.scrollTop -= (140 - r.top);
@@ -124,7 +130,7 @@
   }
 
   // ---------- screens ----------
-  function clear() { screenEl.innerHTML = ''; screenEl.scrollTop = 0; cur = null; }
+  function clear() { screenEl.innerHTML = ''; screenEl.scrollTop = 0; cur = null; detailScrollEl = null; }
   function show(name, params, push) {
     if (push && view) { view.fi = focusIndex(); stack.push(view); }
     view = { name: name, params: params || {}, fi: 0 };
@@ -186,7 +192,6 @@
     h.appendChild(logo);
     var bar = el('div', 'bar');
     bar.appendChild(btn('Search', function () { show('search', {}, true); }));
-    bar.appendChild(btn('Test stream', function () { playTest(); }));
     bar.appendChild(btn('Server', function () { show('setup', {}, true); }));
     h.appendChild(bar);
     screenEl.appendChild(h);
@@ -215,7 +220,7 @@
     var w = el('div', 'sec');
     w.appendChild(el('h1', null, 'Search'));
     var inp = document.createElement('input');
-    inp.className = 'f big'; inp.type = 'text'; inp.placeholder = 'Press OK, type a title, press OK again';
+    inp.className = 'f big'; inp.type = 'text'; inp.placeholder = 'Search for anime...';
     w.appendChild(inp);
     var res = el('div');
     w.appendChild(res);
@@ -240,45 +245,123 @@
 
   renders.detail = function (p) {
     clear();
-    var box = el('div', 'sec');
+    var box = el('div', '');
     screenEl.appendChild(box);
-    box.appendChild(el('div', 'muted', 'Loading...'));
+    var loading = el('div', 'sec'); loading.appendChild(el('div', 'muted', 'Loading...')); box.appendChild(loading);
     xhr('GET', '/api/anime/' + p.id, null, function (err, a) {
       if (view.params !== p) return;
       box.innerHTML = '';
-      if (err) { box.appendChild(el('div', 'muted', 'Failed: ' + err)); return; }
-      var top = el('div', 'dtop');
+      if (err) { var e2 = el('div','sec'); e2.appendChild(el('div','muted','Failed: '+err)); box.appendChild(e2); return; }
+
+      // hero banner
+      var hero = el('div', 'dhero');
+      var bg = el('div', 'dhero-bg');
+      bg.style.backgroundImage = 'url("' + base + a.cover + '")';
+      hero.appendChild(bg);
+      hero.appendChild(el('div', 'dhero-vignette'));
+      var hc = el('div', 'dhero-content');
+
+      var backB = el('div', 'back-btn f', '← Back');
+      backB.onclick = function () { back(); };
+
       var poster = el('div', 'poster');
       poster.style.backgroundImage = 'url("' + base + a.cover + '")';
-      top.appendChild(poster);
+      hc.appendChild(poster);
+
       var info = el('div', 'dinfo');
-      info.appendChild(el('h1', null, a.title));
-      var meta = [];
-      if (a.year) meta.push(a.year);
-      if (a.format) meta.push(a.format);
-      if (a.episodes) meta.push(a.episodes + ' episodes');
-      if (a.score) meta.push(a.score + '% score');
-      info.appendChild(el('div', 'meta', meta.join('   |   ')));
+      var titleRow = el('div', '');
+      titleRow.appendChild(el('h1', null, a.title));
+      var metaParts = [];
+      if (a.year) metaParts.push(a.year);
+      if (a.format) metaParts.push(a.format);
+      if (a.episodes) metaParts.push(a.episodes + ' eps');
+      var metaEl = el('div', 'meta', metaParts.join('  ·  '));
+      if (a.score) { var sb = el('span', 'score-badge', '★ ' + a.score + '%'); metaEl.appendChild(sb); }
+      info.appendChild(titleRow);
+      info.appendChild(metaEl);
       info.appendChild(el('div', 'desc', a.desc));
+
       var pr = a.progress, n = Math.max(a.episodes || 0, pr ? pr.episode : 0, 1);
-      var label = pr ? ('Continue episode ' + pr.episode + (pr.pos > 5000 ? ' (' + fmt(pr.pos) + ')' : ''))
-                     : 'Play episode 1';
-      info.appendChild(btn(label, function () {
-        playEpisode(a, pr ? pr.episode : 1);
-      }));
-      top.appendChild(info);
-      box.appendChild(top);
+      var label = pr ? ('▶  Continue · Ep ' + pr.episode + (pr.pos > 5000 ? '  (' + fmt(pr.pos) + ')' : ''))
+                     : '▶  Play Episode 1';
+      var playB = btn(label, function () { playEpisode(a, pr ? pr.episode : 1); });
+      playB.className += ' primary';
+      info.appendChild(playB);
+      hc.appendChild(info);
+      hero.appendChild(hc);
+
+      // back button top-left overlay
+      var backWrap = el('div', 'sec');
+      backWrap.style.paddingTop = '24px';
+      backWrap.appendChild(backB);
+      box.appendChild(backWrap);
+      box.appendChild(hero);
+
+      // two-column bottom: episode grid (left) + preview panel (right)
+      var bottom = el('div', 'detail-bottom');
+
+      // --- left: episode grid ---
+      var epsCol = el('div', 'eps-col');
+      epsCol.appendChild(el('div', 'eps-label', 'Episodes'));
       var eps = el('div', 'eps');
+      epsCol.appendChild(eps);
+      epsCol.appendChild(el('div', 'eps-fade'));
+      bottom.appendChild(epsCol);
+      detailScrollEl = epsCol;
+
+      // --- right: preview panel ---
+      var preview = el('div', 'ep-preview');
+      var thumbEl = el('div', 'ep-thumb');
+      var thumbNum = el('div', 'ep-thumb-num', 'EP 1');
+      var thumbLbl = el('div', 'ep-thumb-label', '');
+      thumbEl.appendChild(thumbNum);
+      thumbEl.appendChild(thumbLbl);
+      var infoBox = el('div', 'ep-info-box');
+      var infoTitle = el('div', 'ep-info-title', '');
+      var infoDesc = el('div', 'ep-info-desc', '');
+      infoBox.appendChild(infoTitle);
+      infoBox.appendChild(infoDesc);
+      preview.appendChild(thumbEl);
+      preview.appendChild(infoBox);
+      bottom.appendChild(preview);
+      box.appendChild(bottom);
+
+      // episode metadata map, populated after fetch
+      var epMeta = {};
+
+      function updatePreview(epNum) {
+        var m2 = epMeta[epNum] || {};
+        thumbNum.textContent = 'EP ' + epNum;
+        thumbLbl.textContent = m2.title || '';
+        thumbEl.style.backgroundImage = m2.image ? 'url("' + base + '/proxy?u=' + encodeURIComponent(m2.image) + '")' : '';
+        infoTitle.textContent = m2.title || ('Episode ' + epNum);
+        infoDesc.textContent = m2.description || '';
+      }
+
+      // build episode buttons
       var cap = Math.min(n, 1000);
+      var startEp = pr ? pr.episode : 1;
+      updatePreview(startEp);
+
       for (var i = 1; i <= cap; i++) {
         (function (ep) {
           var b = el('div', 'ep f' + (pr && ep < pr.episode ? ' seen' : ''), String(ep));
           b.onclick = function () { playEpisode(a, ep); };
+          b.addEventListener('focus', function () { updatePreview(ep); }, true);
+          b.addEventListener('mouseover', function () { updatePreview(ep); }, false);
           eps.appendChild(b);
         })(i);
       }
-      box.appendChild(eps);
+
       focusFirst();
+
+      // fetch episode metadata in background
+      xhr('GET', '/api/episodes/' + a.id, null, function (err2, data) {
+        if (err2 || !data || !data.episodes) return;
+        data.episodes.forEach(function (e) { if (e.number) epMeta[e.number] = e; });
+        // refresh preview for currently focused/start ep
+        updatePreview(startEp);
+      });
     });
   };
 
@@ -493,6 +576,15 @@
     else h = false;
     if (h) e.preventDefault();
   }, true);
+
+  // Mouse hover → focus (browser preview only; TV uses d-pad)
+  document.addEventListener('mouseover', function (e) {
+    var t = e.target;
+    while (t && t !== document.body) {
+      if (t.classList && t.classList.contains('f')) { setFocus(t); return; }
+      t = t.parentElement;
+    }
+  }, false);
 
   document.addEventListener('visibilitychange', function () {
     if (!P.on || !av) return;
