@@ -287,6 +287,7 @@ const server = http.createServer(async (req, res) => {
         }
         sessions.set(sid, { headers, created: Date.now() });
         return {
+          host: new URL(src.url).host,
           url: origin + '/r/' + sid + '/' + b64(src.url) + (/\.m3u8(\?|$)/i.test(src.url) ? '/index.m3u8' : ''),
           subtitles: (src.subtitles || []).map(s => ({ label: s.label, url: origin + '/sub/' + sid + '/' + b64(s.url) + '.srt' }))
         };

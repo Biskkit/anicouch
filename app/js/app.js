@@ -18,7 +18,7 @@
   var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null, detailScrollHandler = null;
   var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
             menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0,
-            tracks: [], track: null, srcIdx: 0, subs: [], subSel: -1, cues: [], cueText: '', subReq: 0 };
+            tracks: [], track: null, srcIdx: 0, subs: [], subSel: -1, cues: [], cueText: '', subReq: 0, switchReq: 0 };
 
   // ---------- helpers ----------
   function el(tag, cls, text) {
@@ -562,8 +562,48 @@
     if (text !== P.cueText) { P.cueText = text; showSub(text); }
   }
   function playTrack(track) {
-    P.track = track; P.srcIdx = 0; P.paused = false;
-    if (P._trySource) P._trySource();
+    // hosts can carry differently timed copies, so stay on the same one to keep the position accurate
+    var host = P.track.sources[P.srcIdx].host;
+    for (var i = 0; i < track.sources.length; i++) {
+      if (track.sources[i].host === host) { track.sources.unshift(track.sources.splice(i, 1)[0]); break; }
+    }
+    var restart = P._trySource, req = ++P.switchReq;
+    $('buf').style.display = 'block';
+    loadSegmentStarts(track.sources[0].url, function (starts) {
+      if (!P.on || req !== P.switchReq || P._trySource !== restart) return;
+      P.pos = seekPointBefore(starts, P.pos);
+      P.track = track; P.srcIdx = 0; P.paused = false;
+      restart();
+    });
+  }
+  function loadSegmentStarts(url, cb, isVariant) {
+    var x = new XMLHttpRequest();
+    x.open('GET', url);
+    x.timeout = 8000;
+    x.onload = function () {
+      var lines = x.responseText.split('\n'), starts = [], at = 0, variant = false;
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (line.indexOf('#EXT-X-STREAM-INF') === 0) variant = true;
+        else if (variant && line && line.charAt(0) !== '#') {
+          if (isVariant) cb([]); else loadSegmentStarts(line, cb, true);
+          return;
+        } else if (line.indexOf('#EXTINF:') === 0) {
+          starts.push(at);
+          at += parseFloat(line.slice(8)) * 1000;
+        }
+      }
+      cb(starts);
+    };
+    x.onerror = x.ontimeout = function () { cb([]); };
+    x.send();
+  }
+  // AVPlay snaps a seek forward to the next segment, so aim just ahead of the segment we are in
+  function seekPointBefore(starts, ms) {
+    if (!starts.length) return ms;
+    var start = 0;
+    for (var i = 0; i < starts.length && starts[i] <= ms; i++) start = starts[i];
+    return Math.max(0, Math.floor(start) - 200);
   }
   var _bigT;
   function showBigIcon(paused, persist) {
@@ -676,6 +716,7 @@
         av.prepareAsync(function () {
           try { P.dur = av.getDuration(); } catch (e) {}
           var go = function () {
+            info.resume = 0; // the saved position only applies to the first start, not to later switches
             try { av.play(); } catch (e) {}
             readTracks(); $('buf').style.display = 'none';
           };
