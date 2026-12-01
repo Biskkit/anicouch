@@ -285,9 +285,16 @@ const server = http.createServer(async (req, res) => {
         try { streamHeaders.Origin = new URL(streamHeaders.Referer).origin; } catch (e) {}
       }
       sessions.set(sid, { headers: streamHeaders, created: Date.now() });
-      const suffix = /\.m3u8(\?|$)/i.test(stream.url) ? '/index.m3u8' : '';
+      const relayU = u => origin + '/r/' + sid + '/' + b64(u) + (/\.m3u8(\?|$)/i.test(u) ? '/index.m3u8' : '');
+      const allUrls = (stream.urls && stream.urls.length) ? stream.urls : [stream.url];
+      const subUrls = (stream.subUrls && stream.subUrls.length) ? stream.subUrls : allUrls;
+      const dubUrls = stream.dubUrls || [];
       return json(res, {
-        url: origin + '/r/' + sid + '/' + b64(stream.url) + suffix,
+        url: relayU(stream.url),
+        urls: allUrls.map(relayU),
+        subUrls: subUrls.map(relayU),
+        dubUrls: dubUrls.map(relayU),
+        track: stream.track || 'sub',
         subtitles: (stream.subtitles || []).map(s => ({ label: s.label, url: origin + '/sub/' + sid + '/' + b64(s.url) + '.srt' }))
       });
     }

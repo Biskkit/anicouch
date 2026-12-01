@@ -149,20 +149,46 @@ async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):
         raise HTTPException(status_code=r.status_code, detail=r.text[:200])
     play = decode_octet_stream(r.content)
     all_tracks = play.get("tracks", [])
-    # Try requested track first, then fall back through the rest
-    track_order = [track] + [t["track"] for t in all_tracks if t["track"] != track]
     track_map = {t["track"]: t for t in all_tracks}
-    for tname in track_order:
+
+    def collect(tname):
         t = track_map.get(tname)
         if not t:
-            continue
+            return []
+        result = []
         for provider in t.get("providers", []):
             for server in provider.get("servers", []):
                 streams = server.get("streams", [])
                 if streams and streams[0].get("url"):
                     subs = [{"label": s.get("label", "English"), "url": s["file"]}
                             for s in provider.get("subtitles", []) if s.get("file")]
-                    return {"streams": [{"url": streams[0]["url"], "type": "hls"}],
-                            "subtitles": subs,
-                            "headers": server.get("headers", {})}
-    raise HTTPException(status_code=404, detail="No direct stream found in play response")
+                    result.append({
+                        "url": streams[0]["url"],
+                        "type": "hls",
+                        "subtitles": subs,
+                        "headers": server.get("headers", {}),
+                    })
+        return result
+
+    # Collect sub-type and dub streams separately
+    sub_track_names = [t["track"] for t in all_tracks if t["track"] != "dub"]
+    # Requested sub track first, then others
+    if track in sub_track_names:
+        sub_track_names = [track] + [t for t in sub_track_names if t != track]
+
+    sub_streams = []
+    for tname in sub_track_names:
+        sub_streams.extend(collect(tname))
+    dub_streams = collect("dub")
+
+    primary = sub_streams if track != "dub" else dub_streams
+    if not primary and not dub_streams and not sub_streams:
+        raise HTTPException(status_code=404, detail="No direct stream found in play response")
+    streams = primary or dub_streams or sub_streams
+    return {
+        "streams": streams,
+        "subStreams": sub_streams,
+        "dubStreams": dub_streams,
+        "subtitles": streams[0].get("subtitles", []),
+        "headers": streams[0].get("headers", {}),
+    }

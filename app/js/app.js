@@ -17,7 +17,8 @@
 
   var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null, detailScrollHandler = null;
   var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
-            menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0 };
+            menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0,
+            urls: [], subUrls: [], dubUrls: [], track: 'sub', _trySource: null };
 
   // ---------- helpers ----------
   function el(tag, cls, text) {
@@ -579,6 +580,9 @@
     P.paused = false; P.menu = false; P.lastSave = P.pos;
     P.scrubbing = false; P.seekPos = 0; _lastCPT = -1; _seekWasPaused = false;
     P.urls = info.urls || [info.url];
+    P.subUrls = info.subUrls || P.urls;
+    P.dubUrls = info.dubUrls || [];
+    P.track = info.track || 'sub';
     P.urlIdx = 0;
     document.body.className = 'playing';
     screenEl.style.display = 'none';
@@ -595,6 +599,9 @@
         av.open(url);
         av.setDisplayRect(0, 0, 1920, 1080);
         av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+        if (P.track !== 'dub' && info.subtitles && info.subtitles.length) {
+          try { av.addSubtitleLanguage(info.subtitles[0].url); } catch (e) {}
+        }
         av.setListener({
           onbufferingstart: function () { $('buf').style.display = 'block'; },
           onbufferingprogress: function () {},
@@ -620,16 +627,21 @@
             }
             fail('Playback error: ' + e);
           },
-          onsubtitlechange: function () {}
+          onsubtitlechange: function (dur, text) { showSub(text || '', dur || 3000); }
         });
         av.prepareAsync(function () {
           try { P.dur = av.getDuration(); } catch (e) {}
-          var go = function () { try { av.play(); } catch (e) {} readTracks(); $('buf').style.display = 'none'; };
+          var go = function () {
+            try { av.play(); } catch (e) {}
+            try { av.setSilentSubtitle(P.track === 'dub'); } catch (e) {}
+            readTracks(); $('buf').style.display = 'none';
+          };
           var resumePos = P.pos > 5000 ? P.pos : (info.resume || 0);
           if (resumePos > 5000) av.seekTo(resumePos, go, go); else go();
         }, function (e) { fail('Could not open stream: ' + e); });
       } catch (e) { fail('Player error: ' + e); }
     }
+    P._trySource = trySource;
     trySource();
   }
   function fail(msg) { exitPlayer(false); toast(msg, 7000); }
@@ -638,7 +650,7 @@
     if (save !== false) saveProgress(false);
     try { av.stop(); } catch (e) {}
     try { av.close(); } catch (e) {}
-    P.on = false; P.menu = false; P.scrubbing = false;
+    P.on = false; P.menu = false; P.scrubbing = false; P._trySource = null;
     clearTimeout(P.hideT); clearTimeout(P.scrubT); clearTimeout(_bigT);
     $('pbig').className = '';
     document.body.className = '';
@@ -697,11 +709,11 @@
     readTracks();
     P.mitems = [];
     P.audio.forEach(function (t) {
-      P.mitems.push({ label: 'Audio: ' + t.label, act: function () { av.setSelectTrack('AUDIO', t.index); } });
+      P.mitems.push({ label: 'Audio: ' + t.label, act: (function (idx) { return function () { try { av.setSelectTrack('AUDIO', idx); } catch (e) {} }; })(t.index) });
     });
-    P.mitems.push({ label: 'Subtitles: Off', act: function () { av.setSilentSubtitle(true); showSub(''); } });
+    P.mitems.push({ label: 'Subtitles: Off', act: function () { try { av.setSilentSubtitle(true); } catch (e) {} showSub(''); } });
     P.text.forEach(function (t) {
-      P.mitems.push({ label: 'Subtitles: ' + t.label, act: function () { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', t.index); } });
+      P.mitems.push({ label: 'Subtitles: ' + t.label, act: (function (idx) { return function () { try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', idx); } catch (e) {} }; })(t.index) });
     });
     P.mi = 0; P.menu = true;
     drawMenu();

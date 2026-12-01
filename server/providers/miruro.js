@@ -37,21 +37,26 @@ module.exports = {
     // Step 2: get stream — ep.id is "play/<catalog_id>/<ep_number>", track selects sub/dub audio
     const miruroTrack = (CATEGORY === 'dub') ? 'dub' : 'ssub';
     const w = await getJson('/' + epId + '?track=' + miruroTrack);
-    const streams = (w.streams || []).filter(function(s) { return s.url && s.type !== 'embed'; });
-    if (!streams.length) throw new Error('No direct HLS stream returned from /' + epId + ' (embed-only?)');
+    const streams = (w.streams || []).filter(function(s) { return s.url; });
+    if (!streams.length) throw new Error('No direct HLS stream returned from /' + epId);
 
-    // Prefer active/highest quality
-    streams.sort(function(a, b) {
-      var qa = parseInt(a.quality, 10) || 0, qb = parseInt(b.quality, 10) || 0;
-      return qb - qa;
-    });
     const s = streams[0];
-
-    const headers = w.headers || {};
+    const headers = s.headers || w.headers || {};
 
     const subs = (w.subtitles || []).filter(function(t) { return t && (t.file || t.url); })
       .map(function(t) { return { label: t.label || t.lang || 'Subtitles', url: t.file || t.url }; });
 
-    return { url: s.url, headers: headers, subtitles: subs };
+    const subStreams = (w.subStreams || []).filter(function(s) { return s.url; });
+    const dubStreams = (w.dubStreams || []).filter(function(s) { return s.url; });
+
+    return {
+      url: s.url,
+      urls: streams.map(function(x) { return x.url; }),
+      subUrls: subStreams.map(function(x) { return x.url; }),
+      dubUrls: dubStreams.map(function(x) { return x.url; }),
+      track: CATEGORY === 'dub' ? 'dub' : 'sub',
+      headers: headers,
+      subtitles: subs
+    };
   }
 };
