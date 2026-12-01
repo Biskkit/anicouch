@@ -92,10 +92,12 @@
     var l = list(), cr = cur.getBoundingClientRect();
     var cx = cr.left + cr.width / 2, cy = cr.top + cr.height / 2;
     var best = null, bs = 1e12;
+    var rects = new Array(l.length);
+    for (var i = 0; i < l.length; i++) rects[i] = l[i].getBoundingClientRect();
     for (var i = 0; i < l.length; i++) {
       var e = l[i];
       if (e === cur) continue;
-      var r = e.getBoundingClientRect();
+      var r = rects[i];
       if (r.width === 0) continue;
       var x = r.left + r.width / 2, y = r.top + r.height / 2, gap, off, ov;
       if (dir === 'right') {
@@ -328,7 +330,9 @@
       // hero banner
       var hero = el('div', 'dhero');
       var bg = el('div', 'dhero-bg');
-      bg.style.backgroundImage = 'url("' + base + a.cover + '")';
+      if (a.banner) {
+        bg.style.backgroundImage = 'url("' + a.banner + '")';
+      }
       hero.appendChild(bg);
       hero.appendChild(el('div', 'dhero-vignette'));
       var hc = el('div', 'dhero-content');
@@ -457,13 +461,21 @@
       // episode metadata map, populated after fetch
       var epMeta = {};
 
+      var _previewImg = new Image();
       function updatePreview(epNum) {
         var m2 = epMeta[epNum] || {};
         thumbNum.textContent = 'EP ' + epNum;
         thumbLbl.textContent = m2.title || '';
-        thumbEl.style.backgroundImage = m2.image ? 'url("' + base + '/proxy?u=' + encodeURIComponent(m2.image) + '")' : '';
         infoTitle.textContent = m2.title || ('Episode ' + epNum);
         infoDesc.textContent = m2.description || '';
+        if (m2.image) {
+          var url = base + '/proxy?u=' + encodeURIComponent(m2.image);
+          _previewImg = new Image();
+          _previewImg.onload = (function (u, el) { return function () { el.style.backgroundImage = 'url("' + u + '")'; }; })(url, thumbEl);
+          _previewImg.src = url;
+        } else {
+          thumbEl.style.backgroundImage = '';
+        }
       }
 
       // render the starting chunk and set initial preview
@@ -578,11 +590,8 @@
         onstreamcompleted: function () { nextEpisode(true); },
         onevent: function () {},
         onerror: function (e) { fail('Playback error: ' + e); },
-        onsubtitlechange: function (dur, txt) { showSub(txt, dur); }
+        onsubtitlechange: function () {}
       });
-      if (info.subtitles && info.subtitles.length) {
-        try { av.setExternalSubtitlePath(info.subtitles[0].url); } catch (e) {}
-      }
       av.prepareAsync(function () {
         try { P.dur = av.getDuration(); } catch (e) {}
         var go = function () { try { av.play(); } catch (e) {} readTracks(); $('buf').style.display = 'none'; };
@@ -676,6 +685,7 @@
   }
 
   // ---------- global keys ----------
+  var _lastMove = 0;
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
     if (P.on) { if (playerKey(k)) e.preventDefault(); return; }
@@ -685,11 +695,15 @@
       return;
     }
     var h = true;
-    if (k === K.LEFT) move('left');
-    else if (k === K.RIGHT) move('right');
-    else if (k === K.UP) move('up');
-    else if (k === K.DOWN) move('down');
-    else if (k === K.ENTER) activate();
+    if (k === K.LEFT || k === K.RIGHT || k === K.UP || k === K.DOWN) {
+      var now = Date.now();
+      if (now - _lastMove < 100) { e.preventDefault(); return; }
+      _lastMove = now;
+      if (k === K.LEFT) move('left');
+      else if (k === K.RIGHT) move('right');
+      else if (k === K.UP) move('up');
+      else move('down');
+    } else if (k === K.ENTER) activate();
     else if (k === K.BACK) back();
     else h = false;
     if (h) e.preventDefault();
