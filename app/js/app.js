@@ -17,8 +17,8 @@
 
   var cur = null, stack = [], view = null, renders = {}, detailScrollEl = null, detailScrollHandler = null;
   var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
-            menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0,
-            tracks: [], track: null, srcIdx: 0, subs: [], subSel: -1, cues: [], cueText: '', subReq: 0, switchReq: 0 };
+            ui: 'hidden', ri: 0, pcol: 0, pi: [0, 0], pcols: [], hideT: null, subT: null, lastSave: 0,
+            tracks: [], track: null, srcIdx: 0, subs: [], subSel: -1, cues: [], cueText: '', subReq: 0, switchReq: 0, skip: [] };
 
   // ---------- helpers ----------
   function el(tag, cls, text) {
@@ -478,7 +478,8 @@
       var startChunk = pr ? Math.floor((pr.episode - 1) / CHUNK) : 0;
       renderChunk(startChunk);
       updatePreview(startEp);
-      focusFirst();
+      // a freshly opened show starts on Continue; coming back from playback restores the saved focus
+      if (view.fi) focusFirst(); else setFocus(playB);
 
       // fetch episode metadata in background
       xhr('GET', '/api/episodes/' + a.id, null, function (err2, data) {
@@ -610,7 +611,8 @@
     var p = $('pbig');
     p.className = paused ? 'vis paused' : 'vis playing';
     clearTimeout(_bigT);
-    if (!persist) _bigT = setTimeout(function () { p.className = ''; }, 900);
+    // keep the icon's own state while it fades out, so the other icon never shows for a moment
+    if (!persist) _bigT = setTimeout(function () { p.className = paused ? 'paused' : 'playing'; }, 900);
   }
   function updateOsd() {
     var pct = P.dur ? Math.min(100, (P.scrubbing ? P.seekPos : P.pos) / P.dur * 100) : 0;
@@ -625,13 +627,20 @@
       $('oscrub').style.display = 'none';
     }
     $('otime').textContent = fmt(P.pos) + '  /  ' + fmt(P.dur);
-    $('ostate').textContent = P.paused ? '⏸  PAUSED' : '';
+  }
+  // controls: 'hidden', 'bar' (timeline focused), 'row' (button row focused) or 'panel' (audio & subtitles)
+  function hideOsd() {
+    clearTimeout(P.hideT);
+    P.ui = 'hidden';
+    $('osd').style.display = 'none';
   }
   function showOsd() {
+    if (P.ui === 'hidden') P.ui = 'bar';
     $('osd').style.display = 'block';
+    drawRow();
     updateOsd();
     clearTimeout(P.hideT);
-    if (!P.paused) P.hideT = setTimeout(function () { $('osd').style.display = 'none'; }, 4000);
+    if (!P.paused && P.ui !== 'panel') P.hideT = setTimeout(hideOsd, 4000);
   }
   function saveProgress(done) {
     var a = P.anime;
@@ -661,15 +670,16 @@
     if (!av) { toast('AVPlay not available - run this app on the TV', 6000); return; }
     view.fi = focusIndex();
     P.on = true; P.anime = a; P.ep = ep; P.dur = 0; P.pos = info.resume || 0;
-    P.paused = false; P.menu = false; P.lastSave = P.pos;
+    P.paused = false; P.ui = 'hidden'; P.lastSave = P.pos;
     cancelScrub(); P.seekPos = 0; _lastCPT = -1;
+    P.skip = info.skip || []; showSkip(null);
     P.tracks = info.tracks || [];
     P.track = P.tracks[0]; P.srcIdx = 0;
     if (!P.track) { P.on = false; toast('No playable stream found', 6000); return; }
     document.body.className = 'playing';
     screenEl.style.display = 'none';
     $('player').style.display = 'block';
-    $('menu').style.display = 'none';
+    $('panel').style.display = 'none';
     $('buf').style.display = 'block';
     $('otitle').textContent = a.title + '   -   Episode ' + ep;
     showSub(''); showOsd();
@@ -677,6 +687,7 @@
       var source = P.track.sources[P.srcIdx];
       P.subs = source.subtitles;
       selectSub(P.track.name === 'sub' && P.subs.length ? 0 : -1);
+      refreshPanel();
       try { av.stop(); } catch (e) {}
       try { av.close(); } catch (e) {}
       try {
@@ -695,6 +706,7 @@
             _lastCPT = ms;
             if (!P.dur) { try { P.dur = av.getDuration(); } catch (e) {} }
             drawCue(ms);
+            updateSkip();
             if ($('osd').style.display === 'block') updateOsd();
             if (Math.abs(ms - P.lastSave) > 15000) { P.lastSave = ms; saveProgress(false); }
           },
@@ -734,8 +746,8 @@
     if (save !== false) saveProgress(false);
     try { av.stop(); } catch (e) {}
     try { av.close(); } catch (e) {}
-    P.on = false; P.menu = false; P._trySource = null;
-    cancelScrub();
+    P.on = false; P.ui = 'hidden'; P._trySource = null; $('panel').style.display = 'none';
+    cancelScrub(); showSkip(null);
     clearTimeout(P.hideT); clearTimeout(_bigT);
     $('pbig').className = '';
     document.body.className = '';
@@ -801,6 +813,7 @@
     P.scrubbing = true;
     clearTimeout(P.scrubT);
     P.scrubT = setTimeout(commitScrub, 450);
+    updateSkip();
     showOsd();
   }
   function togglePause() {
@@ -811,58 +824,153 @@
     if (P.scrubbing && P.scrubT) commitScrub();
     showOsd();
   }
-  function openMenu() {
+  // intro/outro button: shown while the playback position is inside a skip window; OK activates it
+  var skipNow = null;
+  function showSkip(hit) {
+    skipNow = hit;
+    var b = $('skip');
+    b.style.display = hit ? 'block' : 'none';
+    if (hit) b.textContent = 'Skip ' + (hit.kind === 'outro' ? 'Outro' : 'Intro');
+  }
+  function updateSkip() {
+    var s = (P.scrubbing ? P.seekPos : P.pos) / 1000, hit = null;
+    for (var i = 0; i < P.skip.length; i++) {
+      if (s >= P.skip[i].start && s < P.skip[i].end) { hit = P.skip[i]; break; }
+    }
+    if (hit !== skipNow) showSkip(hit);
+  }
+  function skipSection(s) {
+    showSkip(null);
+    if (s.kind === 'outro') { nextEpisode(true); return; }
+    P.seekPos = s.end * 1000; P.scrubbing = true;
+    commitScrub();
+  }
+  function hasNextEpisode() { return P.anime && P.anime.id && (!P.anime.episodes || P.ep < P.anime.episodes); }
+
+  // button row under the timeline
+  function rowItems() {
+    var items = [];
+    if (P.anime && P.anime.id && P.ep > 1) items.push({ label: 'Previous', act: prevEpisode });
+    items.push({ label: P.paused ? 'Play' : 'Pause', icon: P.paused ? 'play' : 'pause', act: togglePause, main: true });
+    if (hasNextEpisode()) items.push({ label: 'Next episode', act: function () { nextEpisode(false); } });
+    items.push({ label: 'Audio & Subtitles', icon: 'subs', act: openPanel });
+    return items;
+  }
+  function drawRow() {
+    var row = $('orow'), items = rowItems();
+    row.innerHTML = '';
+    if (P.ui === 'row') P.ri = Math.max(0, Math.min(P.ri, items.length - 1));
+    for (var i = 0; i < items.length; i++) {
+      // icon buttons are drawn with CSS shapes, so no font is needed
+      var b = el('div', 'obtn' + (items[i].icon ? ' ico' : '') + (P.ui === 'row' && i === P.ri ? ' sel' : ''), items[i].icon ? '' : items[i].label);
+      if (items[i].icon) b.appendChild(el('span', 'ic ic-' + items[i].icon));
+      row.appendChild(b);
+    }
+    $('obar').className = P.ui === 'bar' ? 'on' : '';
+  }
+  function focusRow() {
+    var items = rowItems();
+    P.ui = 'row';
+    for (var i = 0; i < items.length; i++) if (items[i].main) P.ri = i;
+    showOsd();
+  }
+
+  // audio and subtitles panel: two columns, as on most TV players
+  function panelColumns() {
     readTracks();
-    P.mitems = [];
-    P.audio.forEach(function (t) {
-      P.mitems.push({ label: 'Audio: ' + t.label, act: (function (idx) { return function () { try { av.setSelectTrack('AUDIO', idx); } catch (e) {} }; })(t.index) });
-    });
+    var audio = [], subs = [];
     P.tracks.forEach(function (t) {
-      if (t === P.track) return;
-      P.mitems.push({ label: 'Switch to ' + (t.name === 'dub' ? 'Dub' : 'Sub'), act: function () { playTrack(t); } });
+      audio.push({ label: t.name === 'dub' ? 'Dub' : 'Sub', on: t === P.track, act: function () { if (t !== P.track) playTrack(t); } });
     });
-    P.mitems.push({ label: 'Subtitles: Off', act: function () { selectSub(-1); } });
+    P.audio.forEach(function (t) {
+      audio.push({ label: 'Audio: ' + t.label, on: false, act: function () { try { av.setSelectTrack('AUDIO', t.index); } catch (e) {} } });
+    });
+    subs.push({ label: 'Off', on: P.subSel === -1, act: function () { selectSub(-1); } });
     P.subs.forEach(function (s, i) {
-      P.mitems.push({ label: 'Subtitles: ' + s.label, act: function () { selectSub(i); } });
+      subs.push({ label: s.label, on: P.subSel === i, act: function () { selectSub(i); } });
     });
     P.text.forEach(function (t) {
-      P.mitems.push({ label: 'Subtitles (built-in): ' + t.label, act: function () {
+      subs.push({ label: 'Built-in: ' + t.label, on: false, act: function () {
         selectSub(-1); P.subSel = -2;
         try { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', t.index); } catch (e) {}
       } });
     });
-    P.mi = 0; P.menu = true;
-    drawMenu();
-    $('menu').style.display = 'block';
+    return [audio, subs];
   }
-  function drawMenu() {
-    var m = $('menu');
-    m.innerHTML = '';
-    for (var i = 0; i < P.mitems.length; i++) m.appendChild(el('div', 'mi' + (i === P.mi ? ' sel' : ''), P.mitems[i].label));
+  function openPanel() {
+    P.pcols = panelColumns();
+    P.pcol = 0;
+    P.pi = [0, 0];
+    for (var c = 0; c < 2; c++) for (var i = 0; i < P.pcols[c].length; i++) if (P.pcols[c][i].on) P.pi[c] = i;
+    clearTimeout(P.hideT);
+    P.ui = 'panel';
+    $('osd').style.display = 'none';
+    drawPanel();
+    $('panel').style.display = 'block';
   }
-  function closeMenu() { P.menu = false; $('menu').style.display = 'none'; }
-
-  function playerKey(k) {
-    if (P.menu) {
-      if (k === K.UP) { P.mi = Math.max(0, P.mi - 1); drawMenu(); }
-      else if (k === K.DOWN) { P.mi = Math.min(P.mitems.length - 1, P.mi + 1); drawMenu(); }
-      else if (k === K.ENTER) { try { P.mitems[P.mi].act(); } catch (e) {} closeMenu(); }
-      else if (k === K.BACK || k === K.LEFT || k === K.RIGHT) closeMenu();
-      else return false;
-      return true;
+  function drawPanel() {
+    var p = $('panel'), titles = ['Audio', 'Subtitles'], SHOWN = 7;
+    p.innerHTML = '';
+    for (var c = 0; c < 2; c++) {
+      var col = el('div', 'pcol'), items = P.pcols[c];
+      col.appendChild(el('div', 'ph', titles[c]));
+      var first = Math.max(0, Math.min(P.pi[c] - 3, items.length - SHOWN));
+      for (var i = first; i < Math.min(items.length, first + SHOWN); i++) {
+        col.appendChild(el('div', 'pi' + (items[i].on ? ' on' : '') + (c === P.pcol && i === P.pi[c] ? ' sel' : ''), items[i].label));
+      }
+      p.appendChild(col);
     }
-    if (k === K.LEFT) seek(-10000);
-    else if (k === K.RIGHT) seek(10000);
-    else if (k === K.RW) seek(-30000);
+  }
+  // the panel stays open after a choice; it also updates itself when a track switch finishes
+  function refreshPanel() {
+    if (P.ui !== 'panel') return;
+    P.pcols = panelColumns();
+    for (var c = 0; c < 2; c++) P.pi[c] = Math.min(P.pi[c], P.pcols[c].length - 1);
+    drawPanel();
+  }
+  function closePanel() {
+    $('panel').style.display = 'none';
+    hideOsd();
+  }
+  function panelKey(k) {
+    var items = P.pcols[P.pcol];
+    if (k === K.UP) P.pi[P.pcol] = Math.max(0, P.pi[P.pcol] - 1);
+    else if (k === K.DOWN) P.pi[P.pcol] = Math.min(items.length - 1, P.pi[P.pcol] + 1);
+    else if (k === K.LEFT) P.pcol = 0;
+    else if (k === K.RIGHT) P.pcol = 1;
+    else if (k === K.ENTER) { try { items[P.pi[P.pcol]].act(); } catch (e) {} refreshPanel(); return true; }
+    else if (k === K.BACK) { closePanel(); return true; }
+    else return false;
+    drawPanel();
+    return true;
+  }
+
+  // Controls hidden: left/right scrub, up/down show the controls, OK pauses (or skips an intro/outro).
+  // Timeline: up hides the controls, down moves to the button row. Button row: left/right choose, OK activates, up goes back.
+  function playerKey(k) {
+    if (P.ui === 'panel') return panelKey(k);
+    if (k === K.RW) seek(-30000);
     else if (k === K.FF) seek(30000);
-    else if (k === K.ENTER || k === K.PLAYPAUSE) togglePause();
+    else if (k === K.PLAYPAUSE) togglePause();
     else if (k === K.PLAY) { if (P.paused) togglePause(); else showOsd(); }
     else if (k === K.PAUSE) { if (!P.paused) togglePause(); else showOsd(); }
-    else if (k === K.UP) openMenu();
-    else if (k === K.DOWN) showOsd();
     else if (k === K.CHUP) nextEpisode(false);
     else if (k === K.CHDOWN) prevEpisode();
     else if (k === K.STOP || k === K.BACK) exitPlayer(true);
+    else if (P.ui === 'row') {
+      var items = rowItems();
+      if (k === K.LEFT) { P.ri = Math.max(0, P.ri - 1); showOsd(); }
+      else if (k === K.RIGHT) { P.ri = Math.min(items.length - 1, P.ri + 1); showOsd(); }
+      else if (k === K.UP) { P.ui = 'bar'; showOsd(); }
+      else if (k === K.DOWN) showOsd();
+      else if (k === K.ENTER) { items[P.ri].act(); if (P.ui === 'row') showOsd(); }
+      else return false;
+    }
+    else if (k === K.LEFT) seek(-10000);
+    else if (k === K.RIGHT) seek(10000);
+    else if (k === K.ENTER) { if (skipNow) skipSection(skipNow); else togglePause(); }
+    else if (k === K.UP) { if (P.ui === 'bar') hideOsd(); else showOsd(); }
+    else if (k === K.DOWN) { if (P.ui === 'bar') focusRow(); else showOsd(); }
     else return false;
     return true;
   }

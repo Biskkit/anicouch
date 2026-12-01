@@ -86,7 +86,7 @@ input.f.focus{border-color:#a855f7;box-shadow:0 0 16px 2px rgba(168,85,247,.3)}
 /* big center pause/play icon */
 #pbig{pointer-events:none;position:absolute;left:0;right:0;top:0;bottom:220px;display:-webkit-box;display:flex;-webkit-box-align:center;align-items:center;-webkit-box-pack:center;justify-content:center;opacity:0;-webkit-transition:opacity .22s;transition:opacity .22s}
 #pbig.vis{opacity:1}
-#pbig-bars{display:none;display:-webkit-box;display:flex}
+#pbig-bars{display:none}
 .pbig-b{width:28px;height:110px;background:rgba(255,255,255,.92);border-radius:6px;box-shadow:0 0 40px rgba(255,255,255,.25)}
 .pbig-b:first-child{margin-right:36px}
 #pbig-tri{display:none;width:0;height:0;border-style:solid;border-width:60px 0 60px 100px;border-color:transparent transparent transparent rgba(255,255,255,.92);margin-left:12px;-webkit-filter:drop-shadow(0 0 20px rgba(255,255,255,.3));filter:drop-shadow(0 0 20px rgba(255,255,255,.3))}
@@ -105,9 +105,24 @@ input.f.focus{border-color:#a855f7;box-shadow:0 0 16px 2px rgba(168,85,247,.3)}
 #oscrubtime{font-size:34px;color:#fff;font-weight:700}
 #osd-row{display:-webkit-box;display:flex;-webkit-box-align:center;align-items:center;-webkit-box-pack:justify;justify-content:space-between;margin-bottom:12px}
 #otime{font-size:28px;color:#bbb}
-#ostate{font-size:26px;color:#a855f7;font-weight:700;letter-spacing:1px}
-#ohint{font-size:18px;color:#383850}
-#menu{display:none;position:absolute;right:80px;top:140px;width:520px;background:rgba(8,8,18,.97);border:2px solid #2a2a44;border-radius:14px;padding:16px;box-shadow:0 8px 40px rgba(0,0,0,.8)}
-.mi{font-size:28px;padding:14px 20px;border-radius:8px;border:3px solid transparent;color:#bbb}
-.mi.sel{border-color:#a855f7;background:#15152a;color:#fff}
+#orow{display:-webkit-box;display:flex;margin-top:22px}
+.obtn{font-size:26px;padding:12px 28px;margin-right:16px;border-radius:10px;border:3px solid transparent;background:rgba(255,255,255,.08);color:#bbb}
+.obtn.ico{padding:12px 34px}
+.ic{display:inline-block;vertical-align:middle;height:30px}
+.ic-pause{box-sizing:border-box;width:26px;border-left:9px solid currentColor;border-right:9px solid currentColor}
+.ic-play{width:0;height:0;border-style:solid;border-width:15px 0 15px 25px;border-color:transparent transparent transparent currentColor}
+.ic-subs{position:relative;box-sizing:border-box;width:42px;border:3px solid currentColor;border-radius:7px}
+.ic-subs:before,.ic-subs:after{content:'';position:absolute;height:3px;background:currentColor;border-radius:2px}
+.ic-subs:before{left:6px;top:6px;width:9px;box-shadow:14px 0 0 0 currentColor}
+.ic-subs:after{left:6px;top:15px;width:15px;box-shadow:20px 0 0 -6px currentColor}
+.obtn.sel{border-color:#a855f7;background:#15152a;color:#fff;box-shadow:0 0 20px 4px rgba(168,85,247,.35)}
+#obar.on #oknob{width:36px;height:36px}
+#skip{display:none;position:absolute;right:90px;bottom:300px;font-size:32px;font-weight:700;color:#fff;padding:14px 36px 14px 18px;background:#7c3aed;border:3px solid #fff;border-radius:12px;box-shadow:0 0 0 6px rgba(168,85,247,.45),0 0 40px 10px rgba(168,85,247,.6)}
+#skip:before{content:'OK';display:inline-block;margin-right:18px;padding:2px 14px;font-size:26px;color:#7c3aed;background:#fff;border-radius:8px}
+#panel{display:none;position:absolute;right:80px;bottom:60px;width:860px;padding:18px 24px 24px;overflow:hidden;background:rgba(8,8,18,.97);border:2px solid #2a2a44;border-radius:14px;box-shadow:0 8px 40px rgba(0,0,0,.8)}
+.pcol{float:left;width:48%;margin-right:2%}
+.ph{font-size:22px;color:#777;letter-spacing:2px;text-transform:uppercase;margin:6px 0 10px 20px}
+.pi{font-size:28px;padding:12px 20px;margin-bottom:4px;border-radius:8px;border:3px solid transparent;color:#bbb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pi.on{color:#fff;font-weight:700;box-shadow:inset 8px 0 0 #a855f7;padding-left:30px}
+.pi.sel{border-color:#a855f7;background:#15152a;color:#fff}
 #toast{display:none;position:absolute;left:560px;right:560px;bottom:80px;text-align:center;font-size:28px;padding:16px 28px;background:rgba(10,10,22,.97);border:2px solid #a855f7;border-radius:12px;color:#ddd;box-shadow:0 0 28px rgba(168,85,247,.35)}
