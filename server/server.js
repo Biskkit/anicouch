@@ -22,11 +22,10 @@ const provider = require('./providers/miruro');
 
 // ---------- spawn Python API ----------
 const MIRURO_API_DIR = path.join(__dirname, '..', 'Miruro-API');
-const VENV_PY = fs.existsSync(path.join(MIRURO_API_DIR, '.venv', 'Scripts', 'python.exe'))
-  ? path.join(MIRURO_API_DIR, '.venv', 'Scripts', 'python.exe')
-  : fs.existsSync(path.join(MIRURO_API_DIR, 'venv', 'Scripts', 'python.exe'))
-    ? path.join(MIRURO_API_DIR, 'venv', 'Scripts', 'python.exe')
-    : 'python';
+// separate venv per OS: this folder can be shared between Windows and Linux
+const WIN = process.platform === 'win32';
+const VENV_PY = (WIN ? ['.venv/Scripts/python.exe', 'venv/Scripts/python.exe'] : ['.venv-linux/bin/python', '.venv/bin/python', 'venv/bin/python'])
+  .map(p => path.join(MIRURO_API_DIR, p)).find(p => fs.existsSync(p)) || (WIN ? 'python' : 'python3');
 const pyProc = spawn(VENV_PY, ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000', '--use-colors'], {
   cwd: MIRURO_API_DIR,
   stdio: ['ignore', 'pipe', 'pipe'],

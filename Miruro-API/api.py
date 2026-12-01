@@ -8,10 +8,10 @@ from fastapi.responses import StreamingResponse
 _proxy_session: AsyncSession = None
 
 def _firefox_cf_clearance() -> str:
-    profiles_dir = os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles")
-    if not os.path.isdir(profiles_dir):
-        return ""
-    for db_path in glob.glob(os.path.join(profiles_dir, "*", "cookies.sqlite")):
+    profile_dirs = [os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles"),
+                    os.path.expanduser("~/.config/mozilla/firefox"),
+                    os.path.expanduser("~/.mozilla/firefox")]
+    for db_path in [p for d in profile_dirs for p in glob.glob(os.path.join(d, "*", "cookies.sqlite"))]:
         tmp = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as f:

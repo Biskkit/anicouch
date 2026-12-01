@@ -10,6 +10,7 @@ __pycache__/
 *.pyc
 *.pyo
 .venv/
+.venv-linux/
 venv/
 *.egg-info/
 dist/
@@ -42,4 +43,3 @@ Thumbs.db
 server/data.json
 
 certificates/
-.venv-linux/
