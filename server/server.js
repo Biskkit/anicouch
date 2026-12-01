@@ -22,7 +22,12 @@ const provider = require('./providers/miruro');
 
 // ---------- spawn Python API ----------
 const MIRURO_API_DIR = path.join(__dirname, '..', 'Miruro-API');
-const pyProc = spawn('python', ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000', '--use-colors'], {
+const VENV_PY = fs.existsSync(path.join(MIRURO_API_DIR, '.venv', 'Scripts', 'python.exe'))
+  ? path.join(MIRURO_API_DIR, '.venv', 'Scripts', 'python.exe')
+  : fs.existsSync(path.join(MIRURO_API_DIR, 'venv', 'Scripts', 'python.exe'))
+    ? path.join(MIRURO_API_DIR, 'venv', 'Scripts', 'python.exe')
+    : 'python';
+const pyProc = spawn(VENV_PY, ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000', '--use-colors'], {
   cwd: MIRURO_API_DIR,
   stdio: ['ignore', 'pipe', 'pipe'],
   env: Object.assign({}, process.env, { FORCE_COLOR: '1', PYTHONUNBUFFERED: '1' }),

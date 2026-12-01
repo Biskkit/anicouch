@@ -1,13 +1,46 @@
-import json, gzip, httpx, os
+import json, gzip, glob, httpx, os, shutil, sqlite3, tempfile
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from curl_cffi.requests import AsyncSession
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
-from dotenv import load_dotenv
 
-load_dotenv()
 _proxy_session: AsyncSession = None
+
+def _firefox_cf_clearance() -> str:
+    profiles_dir = os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles")
+    if not os.path.isdir(profiles_dir):
+        return ""
+    for db_path in glob.glob(os.path.join(profiles_dir, "*", "cookies.sqlite")):
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as f:
+                tmp = f.name
+            shutil.copy2(db_path, tmp)
+            conn = sqlite3.connect(tmp)
+            row = conn.execute(
+                "SELECT value FROM moz_cookies WHERE host LIKE '%miruro%' AND name='cf_clearance'"
+                " AND expiry > CAST(strftime('%s','now') AS INTEGER) ORDER BY expiry DESC LIMIT 1"
+            ).fetchone()
+            conn.close()
+            if row:
+                return row[0]
+        except Exception:
+            pass
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+    return ""
+
+def _is_cf_blocked(r) -> bool:
+    return r.status_code == 403 or b"Just a moment" in r.content[:300]
+
+async def _miruro_get(session, url: str, **kwargs):
+    r = await session.get(url, headers=_get_headers(), **kwargs)
+    if _is_cf_blocked(r):
+        print("[cf] blocked — retrying with fresh Firefox cookie")
+        r = await session.get(url, headers=_get_headers(), **kwargs)
+    return r
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -17,17 +50,11 @@ async def lifespan(app: FastAPI):
     await _proxy_session.close()
 
 app = FastAPI(title="Miruro API", version="2.0", lifespan=lifespan)
-ENV_FILE = os.path.join(os.path.dirname(__file__), ".env")
 
 def _get_headers() -> dict:
-    cf = os.environ.get("CF_CLEARANCE", "")
-    try:
-        for line in open(ENV_FILE).read().splitlines():
-            if line.startswith("CF_CLEARANCE="):
-                cf = line.split("=", 1)[1].strip()
-                break
-    except OSError:
-        pass
+    cf = _firefox_cf_clearance()
+    if not cf:
+        print("[cf] WARNING: no valid cf_clearance in Firefox — open Firefox, visit miruro.tv, then close it")
     return {
         "Cookie": f"cf_clearance={cf}",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0",
@@ -62,9 +89,8 @@ async def get_catalog_id(anilist_id: int) -> str:
         return _catalog_cache[anilist_id]
     title = await _anilist_title(anilist_id)
     async with AsyncSession(impersonate="firefox155") as s:
-        r = await s.get(f"{MIRURO_BASE}/anime",
-                        params={"q": title, "limit": 5, "sort": "-popularity", "is_adult": "false"},
-                        headers=_get_headers())
+        r = await _miruro_get(s, f"{MIRURO_BASE}/anime",
+                              params={"q": title, "limit": 5, "sort": "-popularity", "is_adult": "false"})
     if r.status_code != 200:
         raise HTTPException(status_code=502, detail=f"miruro search failed ({r.status_code}) for '{title}'")
     results = decode_octet_stream(r.content).get("data", [])
@@ -77,8 +103,7 @@ async def get_catalog_id(anilist_id: int) -> str:
 async def _fetch_raw_episodes(anilist_id: int) -> dict:
     catalog_id = await get_catalog_id(anilist_id)
     async with AsyncSession(impersonate="firefox155") as s:
-        r = await s.get(f"{MIRURO_BASE}/anime/{catalog_id}/episodes",
-                        params={"limit": 10000}, headers=_get_headers())
+        r = await _miruro_get(s, f"{MIRURO_BASE}/anime/{catalog_id}/episodes", params={"limit": 10000})
     if r.status_code != 200:
         raise HTTPException(status_code=r.status_code, detail=r.text[:200])
     ep_list = decode_octet_stream(r.content).get("data", [])
@@ -117,9 +142,7 @@ async def proxy_url(url: str, referer: str = ""):
 @app.get("/play/{catalog_id}/{episode_number}")
 async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):
     async with AsyncSession(impersonate="firefox155") as s:
-        r = await s.get(
-            f"{MIRURO_BASE}/anime/{catalog_id}/episodes/{episode_number}/play",
-            headers=_get_headers())
+        r = await _miruro_get(s, f"{MIRURO_BASE}/anime/{catalog_id}/episodes/{episode_number}/play")
     if r.status_code != 200:
         raise HTTPException(status_code=r.status_code, detail=r.text[:200])
     play = decode_octet_stream(r.content)

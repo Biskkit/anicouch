@@ -1,16 +1,4 @@
 'use strict';
-/*
- * Provider for walterwhite-69/Miruro-API (Python FastAPI, runs on port 8000).
- * Start it with: cd Miruro-API && pip install -r requirements.txt && uvicorn api:app --host 0.0.0.0 --port 8000
- *
- * Streaming flow:
- *   GET /episodes/:anilistId
- *     -> { providers: { kiwi: { episodes: { sub: [{ id, number, ... }] } } } }
- *   GET /{ep.id}  (e.g. /watch/kiwi/178005/sub/animepahe-1)
- *     -> { streams: [{ url, type, quality }], subtitles: [{ file, label }] }
- *
- * Env: MIRURO_API (default http://localhost:8000), MIRURO_PROVIDER (default kiwi), MIRURO_CATEGORY (sub|dub, default sub)
- */
 const API = (process.env.MIRURO_API || 'http://localhost:8000').replace(/\/+$/, '');
 const WANT_PROVIDER = process.env.MIRURO_PROVIDER || 'kiwi';
 const CATEGORY = process.env.MIRURO_CATEGORY || 'dub';
@@ -24,7 +12,7 @@ async function getJson(path) {
 }
 
 module.exports = {
-  name: 'walterwhite-69/Miruro-API @ ' + API,
+  name: 'Miruro-API @ ' + API,
   async resolve({ anilistId, episode }) {
     // Step 1: get episode list
     const data = await getJson('/episodes/' + anilistId);

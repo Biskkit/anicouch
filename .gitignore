@@ -1,8 +1,36 @@
 .claude/
 
-certificates/
+# Node
 node_modules/
+npm-debug.log*
+
+# Python
 __pycache__/
+*.pyc
+*.pyo
 .venv/
-.venv-linux/
 venv/
+*.egg-info/
+dist/
+build/
+
+# Env / secrets
+.env
+.env.local
+*.env.*
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+certificates/
+.venv-linux/
