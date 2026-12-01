@@ -13,7 +13,7 @@
  */
 const API = (process.env.MIRURO_API || 'http://localhost:8000').replace(/\/+$/, '');
 const WANT_PROVIDER = process.env.MIRURO_PROVIDER || 'kiwi';
-const CATEGORY = process.env.MIRURO_CATEGORY || 'sub';
+const CATEGORY = process.env.MIRURO_CATEGORY || 'dub';
 
 async function getJson(path) {
   let r;
@@ -46,8 +46,9 @@ module.exports = {
     const epId = ep.id;
     if (!epId) throw new Error('Episode entry has no id (fields: ' + Object.keys(ep).join(',') + ')');
 
-    // Step 2: get stream — ep.id is already the full watch path e.g. "watch/kiwi/178005/sub/animepahe-1"
-    const w = await getJson('/' + epId);
+    // Step 2: get stream — ep.id is "play/<catalog_id>/<ep_number>", track selects sub/dub audio
+    const miruroTrack = (CATEGORY === 'dub') ? 'dub' : 'ssub';
+    const w = await getJson('/' + epId + '?track=' + miruroTrack);
     const streams = (w.streams || []).filter(function(s) { return s.url && s.type !== 'embed'; });
     if (!streams.length) throw new Error('No direct HLS stream returned from /' + epId + ' (embed-only?)');
 

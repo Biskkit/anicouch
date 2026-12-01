@@ -100,7 +100,7 @@ async def proxy_url(url: str, referer: str = ""):
     return FastResponse(content=r.content, media_type=r.headers.get("content-type", "application/octet-stream"))
 
 @app.get("/play/{catalog_id}/{episode_number}")
-async def get_play(catalog_id: str, episode_number: int):
+async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):
     async with AsyncSession(impersonate="firefox155") as s:
         r = await s.get(
             f"{MIRURO_BASE}/anime/{catalog_id}/episodes/{episode_number}/play",
@@ -108,8 +108,15 @@ async def get_play(catalog_id: str, episode_number: int):
     if r.status_code != 200:
         raise HTTPException(status_code=r.status_code, detail=r.text[:200])
     play = decode_octet_stream(r.content)
-    for track in play.get("tracks", []):
-        for provider in track.get("providers", []):
+    all_tracks = play.get("tracks", [])
+    # Try requested track first, then fall back through the rest
+    track_order = [track] + [t["track"] for t in all_tracks if t["track"] != track]
+    track_map = {t["track"]: t for t in all_tracks}
+    for tname in track_order:
+        t = track_map.get(tname)
+        if not t:
+            continue
+        for provider in t.get("providers", []):
             for server in provider.get("servers", []):
                 streams = server.get("streams", [])
                 if streams and streams[0].get("url"):

@@ -13,11 +13,25 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { Readable } = require('stream');
+const { spawn } = require('child_process');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const DATA_FILE = path.join(__dirname, 'data.json');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const provider = require('./providers/miruro');
+
+// ---------- spawn Python API ----------
+const MIRURO_API_DIR = path.join(__dirname, '..', 'Miruro-API');
+const pyProc = spawn('python', ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000'], {
+  cwd: MIRURO_API_DIR,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+pyProc.stdout.on('data', d => process.stdout.write('[py] ' + d));
+pyProc.stderr.on('data', d => process.stderr.write('[py] ' + d));
+pyProc.on('exit', code => { if (code !== null) console.error('[py] exited with code', code); });
+process.on('exit', () => pyProc.kill());
+process.on('SIGINT', () => { pyProc.kill(); process.exit(); });
+process.on('SIGTERM', () => { pyProc.kill(); process.exit(); });
 
 let db = { progress: {}, test: null };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))); } catch (e) {}
@@ -273,10 +287,17 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log('AniCouch server running. Provider: ' + provider.name);
-  const ifs = os.networkInterfaces();
-  Object.keys(ifs).forEach(n => ifs[n].forEach(a => {
-    if (a.family === 'IPv4' && !a.internal) console.log('  Enter on TV:  ' + a.address + ':' + PORT);
-  }));
-});
+function waitForPython(cb, attempts) {
+  if (attempts <= 0) { console.error('[py] failed to start — aborting'); process.exit(1); }
+  fetch('http://127.0.0.1:8000/docs').then(() => cb()).catch(() => setTimeout(() => waitForPython(cb, attempts - 1), 500));
+}
+
+waitForPython(() => {
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log('AniCouch server running. Provider: ' + provider.name);
+    const ifs = os.networkInterfaces();
+    Object.keys(ifs).forEach(n => ifs[n].forEach(a => {
+      if (a.family === 'IPv4' && !a.internal) console.log('  Enter on TV:  ' + a.address + ':' + PORT);
+    }));
+  });
+}, 20);
