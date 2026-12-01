@@ -117,7 +117,7 @@
         gap = Math.max(0, cr.top - r.bottom); off = Math.abs(x - cx);
         ov = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
       }
-      var score = gap + off * 2.5 + (ov > 0 ? 0 : 400);
+      var score = gap * 4 + off + (ov > 0 ? 0 : 1000);
       if (score < bs) { bs = score; best = e; }
     }
     if (best) setFocus(best);
