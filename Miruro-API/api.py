@@ -1,10 +1,22 @@
 import json, gzip, httpx, os
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 from curl_cffi.requests import AsyncSession
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
 
 load_dotenv()
-app = FastAPI(title="Miruro API", version="2.0")
+_proxy_session: AsyncSession = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _proxy_session
+    _proxy_session = AsyncSession(impersonate="firefox155")
+    yield
+    await _proxy_session.close()
+
+app = FastAPI(title="Miruro API", version="2.0", lifespan=lifespan)
 ENV_FILE = os.path.join(os.path.dirname(__file__), ".env")
 
 def _get_headers() -> dict:
@@ -89,15 +101,18 @@ async def proxy_url(url: str, referer: str = ""):
     if referer:
         h["Referer"] = referer
         try:
-            h["Origin"] = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(referer).scheme + "://" + __import__("urllib.parse", fromlist=["urlparse"]).urlparse(referer).netloc
+            parsed = urlparse(referer)
+            h["Origin"] = f"{parsed.scheme}://{parsed.netloc}"
         except Exception:
             pass
-    async with AsyncSession(impersonate="firefox155") as s:
-        r = await s.get(url, headers=h)
+    r = await _proxy_session.get(url, headers=h, stream=True)
     if r.status_code != 200:
         raise HTTPException(status_code=r.status_code, detail=f"proxy upstream {r.status_code}")
-    from fastapi.responses import Response as FastResponse
-    return FastResponse(content=r.content, media_type=r.headers.get("content-type", "application/octet-stream"))
+    media_type = r.headers.get("content-type", "application/octet-stream")
+    async def _stream():
+        async for chunk in r.aiter_content(chunk_size=65536):
+            yield chunk
+    return StreamingResponse(_stream(), media_type=media_type)
 
 @app.get("/play/{catalog_id}/{episode_number}")
 async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):

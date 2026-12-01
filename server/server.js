@@ -22,9 +22,10 @@ const provider = require('./providers/miruro');
 
 // ---------- spawn Python API ----------
 const MIRURO_API_DIR = path.join(__dirname, '..', 'Miruro-API');
-const pyProc = spawn('python', ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000'], {
+const pyProc = spawn('python', ['-m', 'uvicorn', 'api:app', '--host', '127.0.0.1', '--port', '8000', '--use-colors'], {
   cwd: MIRURO_API_DIR,
   stdio: ['ignore', 'pipe', 'pipe'],
+  env: Object.assign({}, process.env, { FORCE_COLOR: '1', PYTHONUNBUFFERED: '1' }),
 });
 pyProc.stdout.on('data', d => process.stdout.write('[py] ' + d));
 pyProc.stderr.on('data', d => process.stderr.write('[py] ' + d));
