@@ -1,0 +1,8 @@
+.claude/
+
+certificates/
+node_modules/
+__pycache__/
+.venv/
+.venv-linux/
+venv/

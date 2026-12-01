@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AniCouch</title>
+<link rel="stylesheet" href="css/app.css">
+<script src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+<object id="av" type="application/avplayer" style="position:absolute;left:0;top:0;width:1920px;height:1080px"></object>
+<div id="screen"></div>
+<div id="player">
+  <div id="sub"></div>
+  <div id="buf">Buffering...</div>
+  <div id="osd">
+    <div id="otitle"></div>
+    <div id="obar"><div id="ofill"></div></div>
+    <div id="otime"></div>
+    <div id="ohint">LEFT/RIGHT seek  |  OK pause  |  UP audio and subtitles  |  CH+/CH- next/previous episode  |  BACK exit</div>
+  </div>
+  <div id="menu"></div>
+</div>
+<div id="toast"></div>
+<script src="js/app.js"></script>
+</body>
+</html>

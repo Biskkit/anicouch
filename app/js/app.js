@@ -1,0 +1,509 @@
+/* AniCouch - Tizen 3.0 (Chrome ~47) safe: ES5 only, no CSS grid/variables. */
+(function () {
+  'use strict';
+
+  var K = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 10009,
+            PLAY: 415, PAUSE: 19, PLAYPAUSE: 10252, STOP: 413, FF: 417, RW: 412, CHUP: 427, CHDOWN: 428 };
+  try {
+    tizen.tvinputdevice.registerKeyBatch(['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop',
+      'MediaFastForward', 'MediaRewind', 'ChannelUp', 'ChannelDown']);
+  } catch (e) {}
+
+  function $(id) { return document.getElementById(id); }
+  var screenEl = $('screen'), toastEl = $('toast');
+  var base = '';
+  try { base = localStorage.getItem('hub') || ''; } catch (e) {}
+  var av = (window.webapis && window.webapis.avplay) || null;
+
+  var cur = null, stack = [], view = null, renders = {};
+  var P = { on: false, anime: null, ep: 0, dur: 0, pos: 0, paused: false, audio: [], text: [],
+            menu: false, mi: 0, mitems: [], hideT: null, subT: null, lastSave: 0 };
+
+  // ---------- helpers ----------
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  var toastT = null;
+  function toast(msg, ms) {
+    toastEl.textContent = msg; toastEl.style.display = 'block';
+    clearTimeout(toastT);
+    toastT = setTimeout(function () { toastEl.style.display = 'none'; }, ms || 3500);
+  }
+  function fmt(ms) {
+    var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    s = s % 60;
+    var ss = (s < 10 ? '0' : '') + s;
+    if (h) return h + ':' + (m < 10 ? '0' : '') + m + ':' + ss;
+    return m + ':' + ss;
+  }
+  function xhr(method, path, body, cb) {
+    var x = new XMLHttpRequest();
+    x.open(method, base + path);
+    x.timeout = 25000;
+    if (body) x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status >= 200 && x.status < 300) cb(null, j);
+      else cb((j && j.error) || ('HTTP ' + x.status));
+    };
+    x.onerror = x.ontimeout = function () { cb('Cannot reach server'); };
+    x.send(body ? JSON.stringify(body) : null);
+  }
+  function exitApp() { try { tizen.application.getCurrentApplication().exit(); } catch (e) {} }
+
+  // ---------- focus + spatial navigation ----------
+  function list() { return screenEl.querySelectorAll('.f'); }
+  function focusIndex() {
+    var l = list();
+    for (var i = 0; i < l.length; i++) if (l[i] === cur) return i;
+    return 0;
+  }
+  function ensureVisible(e) {
+    var r = e.getBoundingClientRect();
+    if (r.top + screenEl.scrollTop < 420) { screenEl.scrollTop = 0; return; }
+    if (r.top < 140) screenEl.scrollTop -= (140 - r.top);
+    else if (r.bottom > 1000) screenEl.scrollTop += (r.bottom - 1000);
+  }
+  function setFocus(e) {
+    if (cur) cur.classList.remove('focus');
+    cur = e;
+    if (!e) return;
+    e.classList.add('focus');
+    ensureVisible(e);
+  }
+  function focusFirst() {
+    var l = list();
+    if (!l.length) return;
+    if (!cur || !screenEl.contains(cur)) setFocus(l[Math.min((view && view.fi) || 0, l.length - 1)]);
+  }
+  function move(dir) {
+    if (!cur || !screenEl.contains(cur)) { focusFirst(); return; }
+    var l = list(), cr = cur.getBoundingClientRect();
+    var cx = cr.left + cr.width / 2, cy = cr.top + cr.height / 2;
+    var best = null, bs = 1e12;
+    for (var i = 0; i < l.length; i++) {
+      var e = l[i];
+      if (e === cur) continue;
+      var r = e.getBoundingClientRect();
+      if (r.width === 0) continue;
+      var x = r.left + r.width / 2, y = r.top + r.height / 2, gap, off, ov;
+      if (dir === 'right') {
+        if (x <= cx + 2) continue;
+        gap = Math.max(0, r.left - cr.right); off = Math.abs(y - cy);
+        ov = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top);
+      } else if (dir === 'left') {
+        if (x >= cx - 2) continue;
+        gap = Math.max(0, cr.left - r.right); off = Math.abs(y - cy);
+        ov = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top);
+      } else if (dir === 'down') {
+        if (y <= cy + 2) continue;
+        gap = Math.max(0, r.top - cr.bottom); off = Math.abs(x - cx);
+        ov = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+      } else {
+        if (y >= cy - 2) continue;
+        gap = Math.max(0, cr.top - r.bottom); off = Math.abs(x - cx);
+        ov = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+      }
+      var score = gap + off * 2.5 + (ov > 0 ? 0 : 400);
+      if (score < bs) { bs = score; best = e; }
+    }
+    if (best) setFocus(best);
+  }
+  function activate() {
+    if (!cur) return;
+    if (cur.tagName === 'INPUT') { cur.focus(); return; }
+    cur.click();
+  }
+  function editing() {
+    var a = document.activeElement;
+    return !!(a && a.tagName === 'INPUT');
+  }
+
+  // ---------- screens ----------
+  function clear() { screenEl.innerHTML = ''; screenEl.scrollTop = 0; cur = null; }
+  function show(name, params, push) {
+    if (push && view) { view.fi = focusIndex(); stack.push(view); }
+    view = { name: name, params: params || {}, fi: 0 };
+    renders[name](view.params);
+  }
+  function back() {
+    if (stack.length) { view = stack.pop(); renders[view.name](view.params); }
+    else exitApp();
+  }
+  function btn(text, fn) { var b = el('div', 'btn f', text); b.onclick = fn; return b; }
+  function card(a, sub) {
+    var c = el('div', 'card f');
+    var img = el('div', 'cover');
+    img.style.backgroundImage = 'url("' + base + a.cover + '")';
+    c.appendChild(img);
+    c.appendChild(el('div', 'ct', a.title));
+    if (sub) c.appendChild(el('div', 'cs', sub));
+    c.onclick = function () { show('detail', { id: a.id }, true); };
+    return c;
+  }
+  function gridOf(items, subFn) {
+    var g = el('div', 'grid');
+    for (var i = 0; i < items.length; i++) g.appendChild(card(items[i], subFn ? subFn(items[i]) : null));
+    return g;
+  }
+
+  renders.setup = function (p) {
+    clear();
+    var s = el('div', 'sec');
+    s.appendChild(el('h1', null, 'AniCouch server'));
+    s.appendChild(el('div', 'muted', 'Run the server on your PC. It prints an address like 192.168.1.50:8080'));
+    var inp = document.createElement('input');
+    inp.className = 'f big'; inp.type = 'text'; inp.placeholder = '192.168.1.50:8080';
+    inp.value = base.replace(/^https?:\/\//, '');
+    s.appendChild(inp);
+    var msg = el('div', 'muted', p.err ? ('Problem: ' + p.err) : '');
+    var go = btn('Save and connect', function () {
+      var v = inp.value.replace(/\s+/g, '');
+      if (!v) { msg.textContent = 'Enter an address first'; return; }
+      var cand = (/^https?:\/\//i.test(v) ? v : 'http://' + v).replace(/\/+$/, '');
+      var old = base; base = cand; msg.textContent = 'Connecting...';
+      xhr('GET', '/api/ping', null, function (err) {
+        if (err) { base = old; msg.textContent = 'Cannot reach ' + cand; return; }
+        try { localStorage.setItem('hub', cand); } catch (e) {}
+        stack = []; view = null; show('home');
+      });
+    });
+    s.appendChild(go); s.appendChild(msg);
+    screenEl.appendChild(s);
+    focusFirst();
+  };
+
+  renders.home = function () {
+    clear();
+    var tok = view;
+    var h = el('div', 'head');
+    h.appendChild(el('div', 'logo', 'AniCouch'));
+    var bar = el('div', 'bar');
+    bar.appendChild(btn('Search', function () { show('search', {}, true); }));
+    bar.appendChild(btn('Test stream', function () { playTest(); }));
+    bar.appendChild(btn('Server', function () { show('setup', {}, true); }));
+    h.appendChild(bar);
+    screenEl.appendChild(h);
+    var cont = el('div', 'sec'), tr = el('div', 'sec');
+    screenEl.appendChild(cont); screenEl.appendChild(tr);
+    tr.appendChild(el('div', 'muted', 'Loading trending...'));
+    focusFirst();
+
+    xhr('GET', '/api/continue', null, function (err, l) {
+      if (view !== tok || err || !l || !l.length) return;
+      cont.appendChild(el('h2', null, 'Continue watching'));
+      cont.appendChild(gridOf(l, function (a) { return 'Episode ' + a.episode; }));
+    });
+    xhr('GET', '/api/trending', null, function (err, l) {
+      if (view !== tok) return;
+      tr.innerHTML = '';
+      if (err) { tr.appendChild(el('div', 'muted', 'Could not load trending: ' + err)); return; }
+      tr.appendChild(el('h2', null, 'Trending'));
+      tr.appendChild(gridOf(l));
+    });
+  };
+
+  renders.search = function () {
+    clear();
+    var tok = view;
+    var w = el('div', 'sec');
+    w.appendChild(el('h1', null, 'Search'));
+    var inp = document.createElement('input');
+    inp.className = 'f big'; inp.type = 'text'; inp.placeholder = 'Press OK, type a title, press OK again';
+    w.appendChild(inp);
+    var res = el('div');
+    w.appendChild(res);
+    screenEl.appendChild(w);
+    inp.onkeydown = function (e) {
+      if (e.keyCode !== K.ENTER) return;
+      e.preventDefault(); inp.blur();
+      var q = inp.value.replace(/^\s+|\s+$/g, '');
+      if (!q) return;
+      res.innerHTML = ''; res.appendChild(el('div', 'muted', 'Searching...'));
+      xhr('GET', '/api/search?q=' + encodeURIComponent(q), null, function (err, l) {
+        if (view !== tok) return;
+        res.innerHTML = '';
+        if (err) { res.appendChild(el('div', 'muted', 'Search failed: ' + err)); return; }
+        if (!l.length) { res.appendChild(el('div', 'muted', 'No results')); return; }
+        res.appendChild(gridOf(l));
+        move('down');
+      });
+    };
+    focusFirst();
+  };
+
+  renders.detail = function (p) {
+    clear();
+    var box = el('div', 'sec');
+    screenEl.appendChild(box);
+    box.appendChild(el('div', 'muted', 'Loading...'));
+    xhr('GET', '/api/anime/' + p.id, null, function (err, a) {
+      if (view.params !== p) return;
+      box.innerHTML = '';
+      if (err) { box.appendChild(el('div', 'muted', 'Failed: ' + err)); return; }
+      var top = el('div', 'dtop');
+      var poster = el('div', 'poster');
+      poster.style.backgroundImage = 'url("' + base + a.cover + '")';
+      top.appendChild(poster);
+      var info = el('div', 'dinfo');
+      info.appendChild(el('h1', null, a.title));
+      var meta = [];
+      if (a.year) meta.push(a.year);
+      if (a.format) meta.push(a.format);
+      if (a.episodes) meta.push(a.episodes + ' episodes');
+      if (a.score) meta.push(a.score + '% score');
+      info.appendChild(el('div', 'meta', meta.join('   |   ')));
+      info.appendChild(el('div', 'desc', a.desc));
+      var pr = a.progress, n = Math.max(a.episodes || 0, pr ? pr.episode : 0, 1);
+      var label = pr ? ('Continue episode ' + pr.episode + (pr.pos > 5000 ? ' (' + fmt(pr.pos) + ')' : ''))
+                     : 'Play episode 1';
+      info.appendChild(btn(label, function () {
+        playEpisode(a, pr ? pr.episode : 1);
+      }));
+      top.appendChild(info);
+      box.appendChild(top);
+      var eps = el('div', 'eps');
+      var cap = Math.min(n, 1000);
+      for (var i = 1; i <= cap; i++) {
+        (function (ep) {
+          var b = el('div', 'ep f' + (pr && ep < pr.episode ? ' seen' : ''), String(ep));
+          b.onclick = function () { playEpisode(a, ep); };
+          eps.appendChild(b);
+        })(i);
+      }
+      box.appendChild(eps);
+      focusFirst();
+    });
+  };
+
+  // ---------- playback entry ----------
+  function playEpisode(a, ep) {
+    toast('Loading episode ' + ep + '...', 20000);
+    xhr('GET', '/api/play?id=' + a.id + '&ep=' + ep, null, function (err, info) {
+      toastEl.style.display = 'none';
+      if (err) { toast(err, 7000); return; }
+      var pr = a.progress;
+      info.resume = (pr && pr.episode === ep) ? pr.pos : 0;
+      startPlayer(a, ep, info);
+    });
+  }
+  function playTest() {
+    toast('Loading test stream...', 20000);
+    xhr('GET', '/api/play?test=1', null, function (err, info) {
+      toastEl.style.display = 'none';
+      if (err) { toast(err, 7000); return; }
+      info.resume = 0;
+      startPlayer({ id: 0, title: 'Test stream', cover: '', episodes: 0 }, 1, info);
+    });
+  }
+
+  // ---------- player ----------
+  function showSub(txt, dur) {
+    var s = $('sub');
+    clearTimeout(P.subT);
+    s.innerHTML = '';
+    if (!txt) return;
+    var lines = String(txt).replace(/<[^>]+>/g, '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) { if (i) s.appendChild(document.createElement('br')); s.appendChild(document.createTextNode(lines[i])); }
+    if (dur) P.subT = setTimeout(function () { s.innerHTML = ''; }, dur);
+  }
+  function updateOsd() {
+    $('ofill').style.width = (P.dur ? Math.min(100, P.pos / P.dur * 100) : 0) + '%';
+    $('otime').textContent = fmt(P.pos) + ' / ' + fmt(P.dur) + (P.paused ? '   (paused)' : '');
+  }
+  function showOsd() {
+    $('osd').style.display = 'block';
+    updateOsd();
+    clearTimeout(P.hideT);
+    if (!P.paused) P.hideT = setTimeout(function () { $('osd').style.display = 'none'; }, 4000);
+  }
+  function saveProgress(done) {
+    var a = P.anime;
+    if (!a || !a.id) return;
+    var ep = P.ep, pos = P.pos;
+    if (done || (P.dur > 0 && pos > P.dur * 0.92)) {
+      if (ep < (a.episodes || 0)) ep = ep + 1;
+      pos = 0;
+    }
+    xhr('POST', '/api/progress', { id: a.id, title: a.title, cover: a.cover, episodes: a.episodes,
+                                    episode: ep, pos: pos, dur: P.dur }, function () {});
+  }
+  function readTracks() {
+    P.audio = []; P.text = [];
+    try {
+      var t = av.getTotalTrackInfo();
+      for (var i = 0; i < t.length; i++) {
+        var info = {};
+        try { info = JSON.parse(t[i].extra_info); } catch (e) {}
+        var lang = info.language || info.track_lang || ('track ' + t[i].index);
+        if (t[i].type === 'AUDIO') P.audio.push({ index: t[i].index, label: lang });
+        else if (t[i].type === 'TEXT') P.text.push({ index: t[i].index, label: lang });
+      }
+    } catch (e) {}
+  }
+  function startPlayer(a, ep, info) {
+    if (!av) { toast('AVPlay not available - run this app on the TV', 6000); return; }
+    view.fi = focusIndex();
+    P.on = true; P.anime = a; P.ep = ep; P.dur = 0; P.pos = info.resume || 0;
+    P.paused = false; P.menu = false; P.lastSave = P.pos;
+    document.body.className = 'playing';
+    screenEl.style.display = 'none';
+    $('player').style.display = 'block';
+    $('menu').style.display = 'none';
+    $('buf').style.display = 'block';
+    $('otitle').textContent = a.title + '   -   Episode ' + ep;
+    showSub(''); showOsd();
+    try { av.stop(); } catch (e) {}
+    try { av.close(); } catch (e) {}
+    try {
+      av.open(info.url);
+      av.setDisplayRect(0, 0, 1920, 1080);
+      av.setListener({
+        onbufferingstart: function () { $('buf').style.display = 'block'; },
+        onbufferingprogress: function () {},
+        onbufferingcomplete: function () { $('buf').style.display = 'none'; },
+        oncurrentplaytime: function (ms) {
+          P.pos = ms;
+          if (!P.dur) { try { P.dur = av.getDuration(); } catch (e) {} }
+          if ($('osd').style.display === 'block') updateOsd();
+          if (Math.abs(ms - P.lastSave) > 15000) { P.lastSave = ms; saveProgress(false); }
+        },
+        onstreamcompleted: function () { nextEpisode(true); },
+        onevent: function () {},
+        onerror: function (e) { fail('Playback error: ' + e); },
+        onsubtitlechange: function (dur, txt) { showSub(txt, dur); }
+      });
+      if (info.subtitles && info.subtitles.length) {
+        try { av.setExternalSubtitlePath(info.subtitles[0].url); } catch (e) {}
+      }
+      av.prepareAsync(function () {
+        try { P.dur = av.getDuration(); } catch (e) {}
+        var go = function () { try { av.play(); } catch (e) {} readTracks(); $('buf').style.display = 'none'; };
+        if (info.resume > 5000) av.seekTo(info.resume, go, go); else go();
+      }, function (e) { fail('Could not open stream: ' + e); });
+    } catch (e) { fail('Player error: ' + e); }
+  }
+  function fail(msg) { exitPlayer(false); toast(msg, 7000); }
+  function exitPlayer(save) {
+    if (!P.on) return;
+    if (save !== false) saveProgress(false);
+    try { av.stop(); } catch (e) {}
+    try { av.close(); } catch (e) {}
+    P.on = false; P.menu = false;
+    clearTimeout(P.hideT);
+    document.body.className = '';
+    $('player').style.display = 'none';
+    screenEl.style.display = 'block';
+    renders[view.name](view.params);
+  }
+  function nextEpisode(auto) {
+    var a = P.anime, n = P.ep + 1;
+    if (!a || !a.id || (a.episodes && n > a.episodes)) { saveProgress(true); exitPlayer(false); return; }
+    if (auto) saveProgress(true); else saveProgress(false);
+    try { av.stop(); av.close(); } catch (e) {}
+    P.on = false;
+    a.progress = { episode: n, pos: 0 };
+    playEpisode(a, n);
+  }
+  function prevEpisode() {
+    var a = P.anime, n = P.ep - 1;
+    if (!a || !a.id || n < 1) return;
+    saveProgress(false);
+    try { av.stop(); av.close(); } catch (e) {}
+    P.on = false;
+    a.progress = { episode: n, pos: 0 };
+    playEpisode(a, n);
+  }
+  function seek(ms) {
+    showOsd();
+    try { if (ms > 0) av.jumpForward(ms); else av.jumpBackward(-ms); } catch (e) {}
+  }
+  function togglePause() {
+    try { if (P.paused) { av.play(); P.paused = false; } else { av.pause(); P.paused = true; } } catch (e) {}
+    showOsd();
+  }
+  function openMenu() {
+    readTracks();
+    P.mitems = [];
+    P.audio.forEach(function (t) {
+      P.mitems.push({ label: 'Audio: ' + t.label, act: function () { av.setSelectTrack('AUDIO', t.index); } });
+    });
+    P.mitems.push({ label: 'Subtitles: Off', act: function () { av.setSilentSubtitle(true); showSub(''); } });
+    P.text.forEach(function (t) {
+      P.mitems.push({ label: 'Subtitles: ' + t.label, act: function () { av.setSilentSubtitle(false); av.setSelectTrack('TEXT', t.index); } });
+    });
+    P.mi = 0; P.menu = true;
+    drawMenu();
+    $('menu').style.display = 'block';
+  }
+  function drawMenu() {
+    var m = $('menu');
+    m.innerHTML = '';
+    for (var i = 0; i < P.mitems.length; i++) m.appendChild(el('div', 'mi' + (i === P.mi ? ' sel' : ''), P.mitems[i].label));
+  }
+  function closeMenu() { P.menu = false; $('menu').style.display = 'none'; }
+
+  function playerKey(k) {
+    if (P.menu) {
+      if (k === K.UP) { P.mi = Math.max(0, P.mi - 1); drawMenu(); }
+      else if (k === K.DOWN) { P.mi = Math.min(P.mitems.length - 1, P.mi + 1); drawMenu(); }
+      else if (k === K.ENTER) { try { P.mitems[P.mi].act(); } catch (e) {} closeMenu(); }
+      else if (k === K.BACK || k === K.LEFT || k === K.RIGHT) closeMenu();
+      else return false;
+      return true;
+    }
+    if (k === K.LEFT) seek(-10000);
+    else if (k === K.RIGHT) seek(10000);
+    else if (k === K.RW) seek(-30000);
+    else if (k === K.FF) seek(30000);
+    else if (k === K.ENTER || k === K.PLAYPAUSE) togglePause();
+    else if (k === K.PLAY) { if (P.paused) togglePause(); else showOsd(); }
+    else if (k === K.PAUSE) { if (!P.paused) togglePause(); else showOsd(); }
+    else if (k === K.UP) openMenu();
+    else if (k === K.DOWN) showOsd();
+    else if (k === K.CHUP) nextEpisode(false);
+    else if (k === K.CHDOWN) prevEpisode();
+    else if (k === K.STOP || k === K.BACK) exitPlayer(true);
+    else return false;
+    return true;
+  }
+
+  // ---------- global keys ----------
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    if (P.on) { if (playerKey(k)) e.preventDefault(); return; }
+    if (editing()) {
+      if (k === K.UP || k === K.DOWN) { document.activeElement.blur(); move(k === K.UP ? 'up' : 'down'); e.preventDefault(); }
+      else if (k === K.BACK) { document.activeElement.blur(); e.preventDefault(); }
+      return;
+    }
+    var h = true;
+    if (k === K.LEFT) move('left');
+    else if (k === K.RIGHT) move('right');
+    else if (k === K.UP) move('up');
+    else if (k === K.DOWN) move('down');
+    else if (k === K.ENTER) activate();
+    else if (k === K.BACK) back();
+    else h = false;
+    if (h) e.preventDefault();
+  }, true);
+
+  document.addEventListener('visibilitychange', function () {
+    if (!P.on || !av) return;
+    try {
+      if (document.hidden) { saveProgress(false); av.suspend(); } else { av.restore(); }
+    } catch (e) {}
+  });
+
+  // ---------- boot ----------
+  if (!base) { show('setup', {}); }
+  else {
+    xhr('GET', '/api/ping', null, function (err) {
+      if (err) show('setup', { err: err }); else show('home');
+    });
+  }
+})();

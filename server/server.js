@@ -1,0 +1,282 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * AniCouch server (zero dependencies, Node 18+).
+ *  - browse/search metadata via AniList's public API
+ *  - resolves an episode to an HLS stream through providers/miruro.js
+ *  - relays the stream (rewrites playlists, adds headers the TV can't send)
+ *  - stores watch progress in data.json
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { Readable } = require('stream');
+
+const PORT = parseInt(process.env.PORT || '8080', 10);
+const DATA_FILE = path.join(__dirname, 'data.json');
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const provider = require('./providers/miruro');
+
+let db = { progress: {}, test: null };
+try { db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))); } catch (e) {}
+const saveDb = () => fs.writeFile(DATA_FILE, JSON.stringify(db), () => {});
+
+// ---------- sessions (stream id -> headers to send upstream) ----------
+const sessions = new Map();
+setInterval(() => {
+  const old = Date.now() - 6 * 3600 * 1000;
+  for (const [k, v] of sessions) if (v.created < old) sessions.delete(k);
+}, 600000).unref();
+
+const b64 = s => Buffer.from(s).toString('base64url');
+const unb64 = s => Buffer.from(s, 'base64url').toString();
+
+// ---------- AniList ----------
+async function anilist(query, variables) {
+  const r = await fetch('https://graphql.anilist.co', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ query, variables })
+  });
+  if (!r.ok) throw new Error('AniList HTTP ' + r.status);
+  const j = await r.json();
+  if (j.errors) throw new Error(j.errors[0].message);
+  return j.data;
+}
+const FIELDS = 'id title{romaji english} coverImage{large} description(asHtml:false) episodes status nextAiringEpisode{episode} seasonYear averageScore format';
+function slim(m) {
+  const eps = m.episodes || (m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : 0);
+  return {
+    id: m.id,
+    title: (m.title && (m.title.english || m.title.romaji)) || 'Untitled',
+    cover: '/img?u=' + encodeURIComponent((m.coverImage && m.coverImage.large) || ''),
+    desc: (m.description || '').replace(/<[^>]+>/g, '').slice(0, 700),
+    episodes: eps, year: m.seasonYear, score: m.averageScore, status: m.status, format: m.format
+  };
+}
+let trendCache = { t: 0, v: null };
+async function trending() {
+  if (trendCache.v && Date.now() - trendCache.t < 600000) return trendCache.v;
+  const d = await anilist(`query{Page(perPage:24){media(type:ANIME,sort:TRENDING_DESC,isAdult:false){${FIELDS}}}}`);
+  trendCache = { t: Date.now(), v: d.Page.media.map(slim) };
+  return trendCache.v;
+}
+async function search(q) {
+  const d = await anilist(`query($q:String){Page(perPage:24){media(type:ANIME,search:$q,sort:SEARCH_MATCH,isAdult:false){${FIELDS}}}}`, { q });
+  return d.Page.media.map(slim);
+}
+async function detail(id) {
+  const d = await anilist(`query($id:Int){Media(id:$id,type:ANIME){${FIELDS}}}`, { id });
+  return slim(d.Media);
+}
+
+// ---------- helpers ----------
+function json(res, obj, code) {
+  const s = JSON.stringify(obj);
+  res.writeHead(code || 200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(s);
+}
+function readBody(req) {
+  return new Promise((ok, no) => {
+    let b = '';
+    req.on('data', c => { b += c; if (b.length > 1e6) req.destroy(); });
+    req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { no(e); } });
+    req.on('error', no);
+  });
+}
+
+function rewritePlaylist(text, baseUrl, origin, sid) {
+  const abs = u => origin + '/r/' + sid + '/' + b64(new URL(u, baseUrl).href);
+  return text.split(/\r?\n/).map(line => {
+    if (!line) return line;
+    if (line[0] === '#') {
+      return line.replace(/URI="([^"]+)"/g, (m, u) => u.indexOf('data:') === 0 ? m : 'URI="' + abs(u) + '"');
+    }
+    return abs(line.trim());
+  }).join('\n');
+}
+
+function toSrt(text) {
+  text = text.replace(/^﻿/, '').replace(/\r/g, '');
+  if (!/^WEBVTT/.test(text)) return text;
+  const fix = t => { t = t.trim().replace('.', ','); return t.split(':').length === 2 ? '00:' + t : t; };
+  let n = 0;
+  const out = [];
+  for (const block of text.split(/\n\n+/)) {
+    const lines = block.split('\n');
+    const i = lines.findIndex(l => l.indexOf('-->') !== -1);
+    if (i < 0) continue;
+    const parts = lines[i].split('-->');
+    const end = parts[1].trim().split(/\s+/)[0];
+    out.push((++n) + '\n' + fix(parts[0]) + ' --> ' + fix(end) + '\n' + lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, ''));
+  }
+  return out.join('\n\n') + '\n';
+}
+
+const MIRURO_API = (process.env.MIRURO_API || 'http://localhost:8000').replace(/\/+$/, '');
+
+// ---------- relay ----------
+async function relay(req, res, sid, target, origin, isSub) {
+  const s = sessions.get(sid);
+  if (!s) { res.writeHead(410); return res.end('session expired'); }
+
+  // Route through Python proxy (curl_cffi) so CDN Cloudflare checks pass
+  const referer = s.headers && (s.headers.Referer || s.headers.referer) || '';
+  const proxyUrl = MIRURO_API + '/proxy?url=' + encodeURIComponent(target) + (referer ? '&referer=' + encodeURIComponent(referer) : '');
+  let up;
+  try { up = await fetch(proxyUrl, { redirect: 'follow' }); }
+  catch (e) { res.writeHead(502); return res.end('upstream error: ' + e.message); }
+  if (!up.body) { res.writeHead(up.status); return res.end(); }
+
+  const reader = up.body.getReader();
+  req.on('close', () => reader.cancel().catch(() => {}));
+  const first = await reader.read();
+  const head = first.value ? Buffer.from(first.value.subarray(0, 7)).toString('latin1') : '';
+
+  const readAll = async () => {
+    const chunks = first.value ? [Buffer.from(first.value)] : [];
+    for (;;) { const n = await reader.read(); if (n.done) break; chunks.push(Buffer.from(n.value)); }
+    return Buffer.concat(chunks).toString('utf8');
+  };
+
+  if (head === '#EXTM3U') {
+    const body = rewritePlaylist(await readAll(), target, origin, sid);
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) });
+    return res.end(body);
+  }
+  if (isSub) {
+    const body = toSrt(await readAll());
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-length': Buffer.byteLength(body) });
+    return res.end(body);
+  }
+
+  const h = {};
+  for (const k of ['content-type', 'content-range', 'accept-ranges']) if (up.headers.get(k)) h[k] = up.headers.get(k);
+  if (up.headers.get('content-length') && !up.headers.get('content-encoding')) h['content-length'] = up.headers.get('content-length');
+  res.writeHead(up.status, h);
+  try {
+    if (first.value) res.write(first.value);
+    if (first.done) return res.end();
+    for (;;) {
+      const n = await reader.read();
+      if (n.done || res.destroyed) break;
+      if (!res.write(n.value)) await new Promise(r => res.once('drain', r));
+    }
+  } catch (e) { /* client went away */ }
+  res.end();
+}
+
+// ---------- admin page (open on your PC) ----------
+function adminPage() {
+  const addrs = [];
+  const ifs = os.networkInterfaces();
+  Object.keys(ifs).forEach(n => ifs[n].forEach(a => { if (a.family === 'IPv4' && !a.internal) addrs.push(a.address + ':' + PORT); }));
+  return `<!doctype html><meta charset=utf-8><title>AniCouch</title>
+<style>body{font:16px Arial;max-width:720px;margin:40px auto;padding:0 16px;background:#111;color:#eee}
+input,button{font-size:16px;padding:8px;width:100%;box-sizing:border-box;margin:6px 0}code{background:#222;padding:2px 6px}</style>
+<h1>AniCouch</h1>
+<p>Enter this address on the TV: ${addrs.map(a => '<code>' + a + '</code>').join(' ') || '<code>(no network found)</code>'}</p>
+<p>Provider: <code>${provider.name}</code></p>
+<h2>Test stream</h2>
+<p>Paste any .m3u8 (or .mp4) link. The "Test stream" tile on the TV plays it through the relay.</p>
+<input id=u placeholder="https://.../master.m3u8" value="${(db.test && db.test.url) || ''}">
+<input id=r placeholder="Referer (optional), e.g. https://www.miruro.tv/" value="${(db.test && db.test.referer) || ''}">
+<button onclick="fetch('/api/test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:u.value,referer:r.value})}).then(()=>msg.textContent='Saved')">Save</button>
+<p id=msg></p>`;
+}
+
+// ---------- server ----------
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const p = u.pathname, q = u.searchParams;
+  const origin = 'http://' + (req.headers.host || ('localhost:' + PORT));
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+  try {
+    if (p === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(adminPage()); }
+    if (p === '/api/ping') return json(res, { ok: true, provider: provider.name });
+    if (p === '/api/trending') return json(res, await trending());
+    if (p === '/api/search') return json(res, await search(q.get('q') || ''));
+
+    let m = p.match(/^\/api\/anime\/(\d+)$/);
+    if (m) {
+      const a = await detail(parseInt(m[1], 10));
+      a.progress = db.progress[m[1]] || null;
+      return json(res, a);
+    }
+
+    if (p === '/api/continue') {
+      const list = Object.keys(db.progress).map(k => db.progress[k])
+        .sort((a, b) => b.updated - a.updated).slice(0, 12);
+      return json(res, list);
+    }
+    if (p === '/api/progress' && req.method === 'POST') {
+      const b = await readBody(req);
+      if (b && b.id) { b.updated = Date.now(); db.progress[String(b.id)] = b; saveDb(); }
+      return json(res, { ok: true });
+    }
+    if (p === '/api/test' && req.method === 'POST') {
+      const b = await readBody(req);
+      db.test = b.url ? { url: b.url.trim(), referer: (b.referer || '').trim() } : null;
+      saveDb();
+      return json(res, { ok: true });
+    }
+
+    if (p === '/api/play') {
+      let stream;
+      if (q.get('test')) {
+        if (!db.test) return json(res, { error: 'No test stream saved. Open http://' + (req.headers.host || '') + ' on your PC.' }, 400);
+        const headers = {};
+        if (db.test.referer) {
+          headers.Referer = db.test.referer;
+          try { headers.Origin = new URL(db.test.referer).origin; } catch (e) {}
+        }
+        stream = { url: db.test.url, headers, subtitles: [] };
+      } else {
+        stream = await provider.resolve({ anilistId: parseInt(q.get('id'), 10), episode: parseInt(q.get('ep'), 10) });
+      }
+      const sid = crypto.randomBytes(8).toString('hex');
+      const streamHeaders = Object.assign({}, stream.headers || {});
+      if (streamHeaders.Referer && !streamHeaders.Origin) {
+        try { streamHeaders.Origin = new URL(streamHeaders.Referer).origin; } catch (e) {}
+      }
+      sessions.set(sid, { headers: streamHeaders, created: Date.now() });
+      const suffix = /\.m3u8(\?|$)/i.test(stream.url) ? '/index.m3u8' : '';
+      return json(res, {
+        url: origin + '/r/' + sid + '/' + b64(stream.url) + suffix,
+        subtitles: (stream.subtitles || []).map(s => ({ label: s.label, url: origin + '/sub/' + sid + '/' + b64(s.url) + '.srt' }))
+      });
+    }
+
+    m = p.match(/^\/r\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
+    if (m) return relay(req, res, m[1], unb64(m[2]), origin, false);
+    m = p.match(/^\/sub\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
+    if (m) return relay(req, res, m[1], unb64(m[2]), origin, true);
+
+    if (p === '/img') {
+      const target = new URL(q.get('u') || 'http://x');
+      if (!/(^|\.)anilist\.co$/.test(target.hostname)) { res.writeHead(403); return res.end(); }
+      const r = await fetch(target.href);
+      const buf = Buffer.from(await r.arrayBuffer());
+      res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'image/jpeg', 'cache-control': 'public, max-age=86400', 'content-length': buf.length });
+      return res.end(buf);
+    }
+
+    res.writeHead(404); res.end('not found');
+  } catch (e) {
+    if (!res.headersSent) json(res, { error: e.message }, 500); else res.end();
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('AniCouch server running. Provider: ' + provider.name);
+  const ifs = os.networkInterfaces();
+  Object.keys(ifs).forEach(n => ifs[n].forEach(a => {
+    if (a.family === 'IPv4' && !a.internal) console.log('  Enter on TV:  ' + a.address + ':' + PORT);
+  }));
+});
