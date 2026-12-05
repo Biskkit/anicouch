@@ -188,8 +188,62 @@ async function relay(req, res, sid, target, origin, isSub) {
   res.end();
 }
 
+// The TV's H.264 decoder runs out of frame memory when a stream keeps too many reference frames:
+// 1080p with 5 plays, 1080p with 10 fails with NOT_SUPPORTED_FORMAT, 480p with 10 plays.
+// shortcut: limit measured on this one TV (UN55MU6290), 5 refs x 1080p; adjust if another TV differs.
+const MAX_DPB_MBS = 5 * 120 * 68;
+
+// Find the H.264 SPS in an MPEG-TS segment and return { refs, mbs } (reference frames, macroblocks per frame).
+function readSps(buf) {
+  let o = 0;
+  while (o < buf.length - 376 && !(buf[o] === 0x47 && buf[o + 188] === 0x47 && buf[o + 376] === 0x47)) o++; // skip fake image headers
+  const pes = {};
+  for (let n = 0; o + 188 <= buf.length && n < 400; o += 188, n++) {
+    const pid = ((buf[o + 1] & 0x1f) << 8) | buf[o + 2], afc = (buf[o + 3] >> 4) & 3;
+    if (!(afc & 1)) continue;
+    const start = o + 4 + (afc === 3 ? 1 + buf[o + 4] : 0);
+    (pes[pid] = pes[pid] || []).push(buf.subarray(start, o + 188));
+  }
+  for (const pid in pes) {
+    const b = Buffer.concat(pes[pid]);
+    if (!(b[0] === 0 && b[1] === 0 && b[2] === 1 && (b[3] & 0xf0) === 0xe0)) continue; // video PES only
+    for (let i = 0; i < b.length - 4; i++) {
+      if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1 && (b[i + 3] & 0x1f) === 7) {
+        try { return parseSps(b.subarray(i + 4, i + 4 + 256)); } catch (e) { return null; }
+      }
+    }
+  }
+  return null;
+}
+function parseSps(raw) {
+  const d = [];
+  for (let i = 0; i < raw.length; i++) { // drop emulation-prevention bytes (00 00 03)
+    if (i >= 2 && raw[i] === 3 && raw[i - 1] === 0 && raw[i - 2] === 0) continue;
+    d.push(raw[i]);
+  }
+  let bit = 0;
+  const u = n => { let v = 0; while (n--) { v = v * 2 + ((d[bit >> 3] >> (7 - (bit & 7))) & 1); bit++; } return v; };
+  const ue = () => { let z = 0; while (!u(1)) z++; return (1 << z) - 1 + u(z); };
+  const se = () => { const k = ue(); return k & 1 ? (k + 1) / 2 : -k / 2; };
+  const profile = u(8); u(16); ue();
+  if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].indexOf(profile) >= 0) {
+    const chroma = ue(); if (chroma === 3) u(1);
+    ue(); ue(); u(1);
+    if (u(1)) for (let i = 0; i < (chroma === 3 ? 12 : 8); i++) if (u(1)) {
+      let last = 8, next = 8;
+      for (let j = 0; j < (i < 6 ? 16 : 64); j++) { if (next) next = (last + se() + 256) % 256; last = next || last; }
+    }
+  }
+  ue();
+  const poc = ue();
+  if (poc === 0) ue(); else if (poc === 1) { u(1); se(); se(); for (let n = ue(); n--;) se(); }
+  const refs = ue(); u(1);
+  const w = ue() + 1, h = ue() + 1, frameOnly = u(1);
+  return { refs, mbs: w * h * (frameOnly ? 1 : 2) };
+}
+
 // Follow master playlist -> variant -> first segment and download that whole segment within 5s,
-// so CDNs that send headers and then stall fail too.
+// so CDNs that send headers and then stall fail too, and check the TV can decode its H.264 (see MAX_DPB_MBS).
 async function probeSource(src) {
   const referer = src.headers && (src.headers.Referer || src.headers.referer) || '';
   const signal = AbortSignal.timeout(5000);
@@ -203,8 +257,10 @@ async function probeSource(src) {
       const head = first.value ? Buffer.from(first.value).toString('utf8') : '';
       if (head.indexOf('#EXTM3U') !== 0) {
         if (!head || head[0] === '<') { reader.cancel().catch(() => {}); return false; }
-        while (!(await reader.read()).done) {}
-        return true;
+        const chunks = [Buffer.from(first.value)];
+        for (;;) { const n = await reader.read(); if (n.done) break; chunks.push(Buffer.from(n.value)); }
+        const sps = readSps(Buffer.concat(chunks));
+        return !sps || sps.refs * sps.mbs <= MAX_DPB_MBS;
       }
       let text = head;
       for (;;) { const n = await reader.read(); if (n.done) break; text += Buffer.from(n.value).toString('utf8'); }
