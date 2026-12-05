@@ -455,7 +455,7 @@
       box.appendChild(bottom);
 
       // episode metadata map, populated after fetch
-      var epMeta = {};
+      var epMeta = a.epMeta = a.epMeta || {}; // kept on the show so the player can show episode titles
 
       var _previewImg = new Image();
       function updatePreview(epNum) {
@@ -536,6 +536,24 @@
       }
     }
     return cues;
+  }
+  // per-anime Dub/Sub and subtitle choice, kept on the TV: { "<anilistId>": { track: 'dub', sub: 'English' | 'off' } }
+  function getPref() {
+    try { return JSON.parse(localStorage.getItem('prefs') || '{}')[P.anime.id] || {}; } catch (e) { return {}; }
+  }
+  function setPref(key, val) {
+    try {
+      var all = JSON.parse(localStorage.getItem('prefs') || '{}');
+      var p = all[P.anime.id] || (all[P.anime.id] = {});
+      p[key] = val;
+      localStorage.setItem('prefs', JSON.stringify(all));
+    } catch (e) {}
+  }
+  function defaultSub() {
+    var want = getPref().sub;
+    if (want === 'off') return -1;
+    for (var i = 0; want && i < P.subs.length; i++) if (P.subs[i].label === want) return i;
+    return P.track.name === 'sub' && P.subs.length ? 0 : -1;
   }
   function selectSub(i) {
     var req = ++P.subReq;
@@ -666,6 +684,22 @@
       }
     } catch (e) {}
   }
+  // Netflix-style releases carry many audio languages in one file (Dub and Sub are then the same video),
+  // so with 2+ audio tracks we pick the saved language there instead of switching servers.
+  function applyAudioPref() {
+    P.audioCur = -1;
+    try {
+      var cur = av.getCurrentStreamInfo();
+      for (var i = 0; i < cur.length; i++) if (cur[i].type === 'AUDIO') P.audioCur = cur[i].index;
+    } catch (e) {}
+    var want = getPref().audio;
+    for (var j = 0; want && j < P.audio.length; j++) {
+      if (P.audio[j].label === want && P.audio[j].index !== P.audioCur) { selectAudio(P.audio[j]); break; }
+    }
+  }
+  function selectAudio(t) {
+    try { av.setSelectTrack('AUDIO', t.index); P.audioCur = t.index; } catch (e) {}
+  }
   function startPlayer(a, ep, info) {
     if (!av) { toast('AVPlay not available - run this app on the TV', 6000); return; }
     view.fi = focusIndex();
@@ -674,19 +708,21 @@
     cancelScrub(); P.seekPos = 0; _lastCPT = -1;
     P.skip = info.skip || []; showSkip(null);
     P.tracks = info.tracks || [];
-    P.track = P.tracks[0]; P.srcIdx = 0;
+    var wantTrack = getPref().track;
+    P.track = P.tracks.filter(function (t) { return t.name === wantTrack; })[0] || P.tracks[0]; P.srcIdx = 0;
     if (!P.track) { P.on = false; toast('No playable stream found', 6000); return; }
     document.body.className = 'playing';
     screenEl.style.display = 'none';
     $('player').style.display = 'block';
     $('panel').style.display = 'none';
     $('buf').style.display = 'block';
-    $('otitle').textContent = a.title + '   -   Episode ' + ep;
+    var m = (a.epMeta || {})[ep], epTitle = m && m.title && !/^Episode \d+$/i.test(m.title) ? m.title : '';
+    $('otitle').textContent = epTitle ? 'E' + ep + '  ·  ' + epTitle : 'Episode ' + ep;
     showSub(''); showOsd();
     function trySource() {
       var source = P.track.sources[P.srcIdx];
       P.subs = source.subtitles;
-      selectSub(P.track.name === 'sub' && P.subs.length ? 0 : -1);
+      selectSub(defaultSub());
       refreshPanel();
       try { av.stop(); } catch (e) {}
       try { av.close(); } catch (e) {}
@@ -730,7 +766,8 @@
           var go = function () {
             info.resume = 0; // the saved position only applies to the first start, not to later switches
             try { av.play(); } catch (e) {}
-            readTracks(); $('buf').style.display = 'none';
+            readTracks(); applyAudioPref(); $('buf').style.display = 'none';
+            refreshPanel();
           };
           var resumePos = P.pos > 5000 ? P.pos : (info.resume || 0);
           if (resumePos > 5000) av.seekTo(resumePos, go, go); else go();
@@ -879,15 +916,18 @@
   function panelColumns() {
     readTracks();
     var audio = [], subs = [];
-    P.tracks.forEach(function (t) {
-      audio.push({ label: t.name === 'dub' ? 'Dub' : 'Sub', on: t === P.track, act: function () { if (t !== P.track) playTrack(t); } });
-    });
-    P.audio.forEach(function (t) {
-      audio.push({ label: 'Audio: ' + t.label, on: false, act: function () { try { av.setSelectTrack('AUDIO', t.index); } catch (e) {} } });
-    });
-    subs.push({ label: 'Off', on: P.subSel === -1, act: function () { selectSub(-1); } });
+    if (P.audio.length > 1) {
+      P.audio.forEach(function (t) {
+        audio.push({ label: t.label, on: t.index === P.audioCur, act: function () { setPref('audio', t.label); selectAudio(t); } });
+      });
+    } else {
+      P.tracks.forEach(function (t) {
+        audio.push({ label: t.name === 'dub' ? 'Dub' : 'Sub', on: t === P.track, act: function () { setPref('track', t.name); if (t !== P.track) playTrack(t); } });
+      });
+    }
+    subs.push({ label: 'Off', on: P.subSel === -1, act: function () { setPref('sub', 'off'); selectSub(-1); } });
     P.subs.forEach(function (s, i) {
-      subs.push({ label: s.label, on: P.subSel === i, act: function () { selectSub(i); } });
+      subs.push({ label: s.label, on: P.subSel === i, act: function () { setPref('sub', s.label); selectSub(i); } });
     });
     P.text.forEach(function (t) {
       subs.push({ label: 'Built-in: ' + t.label, on: false, act: function () {
