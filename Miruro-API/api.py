@@ -186,4 +186,11 @@ async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):
     # intro/outro times (seconds); the tracks agree, so the first track that has them is enough
     skip_times = next((t["skip_times"] for t in all_tracks if t.get("skip_times")), [])
     skip = [{"kind": k["kind"], "start": k["start"], "end": k["end"]} for k in skip_times]
+    if not skip:
+        # skip_times is often empty while individual providers still carry intro/outro
+        for kind in ("intro", "outro"):
+            k = next((p[kind] for t in all_tracks for p in t.get("providers", [])
+                      if isinstance(p.get(kind), dict) and (p[kind].get("end") or 0) > (p[kind].get("start") or 0)), None)
+            if k:
+                skip.append({"kind": kind, "start": k["start"], "end": k["end"]})
     return {"sub": sub_streams, "dub": dub_streams, "skip": skip}

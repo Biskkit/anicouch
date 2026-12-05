@@ -188,6 +188,30 @@ async function relay(req, res, sid, target, origin, isSub) {
   res.end();
 }
 
+// Follow master playlist -> variant -> first segment and check the segment is real data.
+// shortcut: a slow-but-alive source passes as long as its first bytes arrive within 5s.
+async function probeSource(src) {
+  const referer = src.headers && (src.headers.Referer || src.headers.referer) || '';
+  const signal = AbortSignal.timeout(5000);
+  let url = src.url;
+  try {
+    for (let depth = 0; depth < 3; depth++) {
+      const r = await fetch(MIRURO_API + '/proxy?url=' + encodeURIComponent(url) + (referer ? '&referer=' + encodeURIComponent(referer) : ''), { signal });
+      if (!r.ok || !r.body) return false;
+      const reader = r.body.getReader();
+      const first = await reader.read();
+      const head = first.value ? Buffer.from(first.value).toString('utf8') : '';
+      if (head.indexOf('#EXTM3U') !== 0) { reader.cancel().catch(() => {}); return !!head && head[0] !== '<'; }
+      let text = head;
+      for (;;) { const n = await reader.read(); if (n.done) break; text += Buffer.from(n.value).toString('utf8'); }
+      const next = text.split(/\r?\n/).find(l => l && l[0] !== '#');
+      if (!next) return false;
+      url = new URL(next.trim(), url).href;
+    }
+    return true;
+  } catch (e) { return false; }
+}
+
 // ---------- admin page (open on your PC) ----------
 function adminPage() {
   const addrs = [];
@@ -292,6 +316,11 @@ const server = http.createServer(async (req, res) => {
         };
       };
       const order = stream.preferred === 'dub' ? ['dub', 'sub'] : ['sub', 'dub'];
+      // Move sources whose first segment fails (e.g. a banned CDN) to the back, so the TV doesn't wait on them.
+      await Promise.all(order.filter(n => stream[n]).map(async n => {
+        const ok = await Promise.all(stream[n].map(probeSource));
+        stream[n] = stream[n].filter((s, i) => ok[i]).concat(stream[n].filter((s, i) => !ok[i]));
+      }));
       return json(res, {
         tracks: order.filter(n => stream[n] && stream[n].length).map(n => ({ name: n, sources: stream[n].map(relaySource) })),
         skip: stream.skip || []
