@@ -188,8 +188,8 @@ async function relay(req, res, sid, target, origin, isSub) {
   res.end();
 }
 
-// Follow master playlist -> variant -> first segment and check the segment is real data.
-// shortcut: a slow-but-alive source passes as long as its first bytes arrive within 5s.
+// Follow master playlist -> variant -> first segment and download that whole segment within 5s,
+// so CDNs that send headers and then stall fail too.
 async function probeSource(src) {
   const referer = src.headers && (src.headers.Referer || src.headers.referer) || '';
   const signal = AbortSignal.timeout(5000);
@@ -201,7 +201,11 @@ async function probeSource(src) {
       const reader = r.body.getReader();
       const first = await reader.read();
       const head = first.value ? Buffer.from(first.value).toString('utf8') : '';
-      if (head.indexOf('#EXTM3U') !== 0) { reader.cancel().catch(() => {}); return !!head && head[0] !== '<'; }
+      if (head.indexOf('#EXTM3U') !== 0) {
+        if (!head || head[0] === '<') { reader.cancel().catch(() => {}); return false; }
+        while (!(await reader.read()).done) {}
+        return true;
+      }
       let text = head;
       for (;;) { const n = await reader.read(); if (n.done) break; text += Buffer.from(n.value).toString('utf8'); }
       const next = text.split(/\r?\n/).find(l => l && l[0] !== '#');
@@ -316,10 +320,13 @@ const server = http.createServer(async (req, res) => {
         };
       };
       const order = stream.preferred === 'dub' ? ['dub', 'sub'] : ['sub', 'dub'];
-      // Move sources whose first segment fails (e.g. a banned CDN) to the back, so the TV doesn't wait on them.
-      await Promise.all(order.filter(n => stream[n]).map(async n => {
-        const ok = await Promise.all(stream[n].map(probeSource));
-        stream[n] = stream[n].filter((s, i) => ok[i]).concat(stream[n].filter((s, i) => !ok[i]));
+      // Probe all sources at once and answer as soon as one fully delivers its first segment: that one goes
+      // first, sources already known dead (banned or stalled CDN) go last, unfinished ones keep their order.
+      await Promise.all(order.filter(n => stream[n] && stream[n].length).map(async n => {
+        const ok = stream[n].map(() => null);
+        const win = await Promise.any(stream[n].map((s, i) => probeSource(s).then(r => (ok[i] = r) ? i : Promise.reject()))).catch(() => -1);
+        const rank = i => i === win ? 0 : ok[i] === false ? 2 : 1;
+        stream[n] = stream[n].map((s, i) => i).sort((a, b) => rank(a) - rank(b) || a - b).map(i => stream[n][i]);
       }));
       return json(res, {
         tracks: order.filter(n => stream[n] && stream[n].length).map(n => ({ name: n, sources: stream[n].map(relaySource) })),
