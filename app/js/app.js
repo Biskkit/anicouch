@@ -295,6 +295,13 @@
     var res = el('div');
     w.appendChild(res);
     screenEl.appendChild(w);
+    // last search survives going back and app restarts
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem('search')); } catch (e) {}
+    if (saved && saved.q) {
+      inp.value = saved.q;
+      res.appendChild(saved.l.length ? gridOf(saved.l) : el('div', 'muted', 'No results'));
+    }
     inp.onkeydown = function (e) {
       if (e.keyCode !== K.ENTER) return;
       e.preventDefault(); inp.blur();
@@ -305,6 +312,7 @@
         if (view !== tok) return;
         res.innerHTML = '';
         if (err) { res.appendChild(el('div', 'muted', 'Search failed: ' + err)); return; }
+        try { localStorage.setItem('search', JSON.stringify({ q: q, l: l })); } catch (e) {}
         if (!l.length) { res.appendChild(el('div', 'muted', 'No results')); return; }
         res.appendChild(gridOf(l));
         move('down');
