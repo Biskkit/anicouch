@@ -119,22 +119,35 @@ def _lines(segments, offset):
 
 # Whisper sometimes drops all punctuation for a stretch; a punctuated prompt keeps it, and sentences are
 # how lines get split. English only, so it can't push Japanese audio toward English. The prompt only reaches
-# the first 30 s window of a call (the rest start without it), so audio goes in 24 s chunks.
+# the first 30 s window of a call (the rest start without it), so audio goes in chunks under 30 s.
 _PROMPT = {"en": "Hello there. How are you? I'm fine, thanks! Well, let's go."}
-CHUNK_S = 24
+
+def _chunks(audio):
+    """Cut audio into pieces under 30 s at the quietest moments: a cut through a word makes Whisper
+    answer with just the prompt ("I'm fine, thanks!") and skip the speech."""
+    sr, frame = 16000, 1600  # 0.1 s frames
+    cuts, start = [], 0
+    while (len(audio) - start) / sr > 28:
+        lo = start + max(len(audio) - start - 29 * sr, 8 * sr)
+        hi = start + 28 * sr
+        loud = [float(np.sqrt(np.mean(audio[i:i + frame] ** 2))) for i in range(lo, hi, frame)]
+        start = lo + loud.index(min(loud)) * frame
+        cuts.append(start)
+    edges = [0] + cuts + [len(audio)]
+    return [(a, audio[a:b]) for a, b in zip(edges, edges[1:])]
 
 def _transcribe(model, audio, offset, lang):
     if lang is None:  # detect first, so the job's first batch (wherever playback resumed) gets the prompt too
         code, prob, _ = model.detect_language(audio, language_detection_segments=2)
         lang = code if prob > 0.7 else None
     cues, info = [], None
-    for st in range(0, len(audio), CHUNK_S * 16000):
-        part = audio[st:st + CHUNK_S * 16000]
+    for st, part in _chunks(audio):
         if len(part) < 8000:
             continue
         segs, info = model.transcribe(part, language=lang, vad_filter=False, word_timestamps=True,  # the VAD misses voices over noise (crowds, music)
                                       condition_on_previous_text=False, initial_prompt=_PROMPT.get(lang))
-        cues += _lines(list(segs), offset + st / 16000)
+        prompt = _PROMPT.get(lang, "")
+        cues += _lines([x for x in segs if x.text.strip() not in prompt], offset + st / 16000)  # drop the prompt echoed back
     return cues, info
 
 
