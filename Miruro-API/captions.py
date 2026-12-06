@@ -122,6 +122,9 @@ def _lines(segments, offset):
 _PROMPT = {"en": "Hello there. How are you? I'm fine, thanks! Well, let's go."}
 
 def _transcribe(model, audio, offset, lang):
+    if lang is None:  # detect first, so the job's first batch (wherever playback resumed) gets the prompt too
+        code, prob, _ = model.detect_language(audio, language_detection_segments=2)
+        lang = code if prob > 0.7 else None
     segs, info = model.transcribe(audio, language=lang, vad_filter=False, word_timestamps=True,  # the VAD misses voices over noise (crowds, music)
                                   condition_on_previous_text=False, initial_prompt=_PROMPT.get(lang))
     return _lines(list(segs), offset), info
