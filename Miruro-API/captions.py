@@ -118,16 +118,24 @@ def _lines(segments, offset):
 
 
 # Whisper sometimes drops all punctuation for a stretch; a punctuated prompt keeps it, and sentences are
-# how lines get split. English only, so it can't push Japanese audio toward English.
+# how lines get split. English only, so it can't push Japanese audio toward English. The prompt only reaches
+# the first 30 s window of a call (the rest start without it), so audio goes in 24 s chunks.
 _PROMPT = {"en": "Hello there. How are you? I'm fine, thanks! Well, let's go."}
+CHUNK_S = 24
 
 def _transcribe(model, audio, offset, lang):
     if lang is None:  # detect first, so the job's first batch (wherever playback resumed) gets the prompt too
         code, prob, _ = model.detect_language(audio, language_detection_segments=2)
         lang = code if prob > 0.7 else None
-    segs, info = model.transcribe(audio, language=lang, vad_filter=False, word_timestamps=True,  # the VAD misses voices over noise (crowds, music)
-                                  condition_on_previous_text=False, initial_prompt=_PROMPT.get(lang))
-    return _lines(list(segs), offset), info
+    cues, info = [], None
+    for st in range(0, len(audio), CHUNK_S * 16000):
+        part = audio[st:st + CHUNK_S * 16000]
+        if len(part) < 8000:
+            continue
+        segs, info = model.transcribe(part, language=lang, vad_filter=False, word_timestamps=True,  # the VAD misses voices over noise (crowds, music)
+                                      condition_on_previous_text=False, initial_prompt=_PROMPT.get(lang))
+        cues += _lines(list(segs), offset + st / 16000)
+    return cues, info
 
 
 class Job:
