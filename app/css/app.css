@@ -82,6 +82,8 @@ input.f.focus{border-color:#a855f7;box-shadow:0 0 16px 2px rgba(168,85,247,.3)}
 /* subtitles: Crunchyroll-style thick black outline, in Fira Sans, low on screen; lifted above the controls */
 #sub{position:absolute;left:200px;right:200px;bottom:70px;text-align:center;font-size:52px;line-height:68px;color:#fff;font-family:"Fira Sans",Arial,sans-serif;text-shadow:-3px -3px 0 #000,0 -3px 0 #000,3px -3px 0 #000,3px 0 0 #000,3px 3px 0 #000,0 3px 0 #000,-3px 3px 0 #000,-3px 0 0 #000,-2px -2px 2px #000,2px 2px 2px #000,0 4px 6px rgba(0,0,0,.7)}
 #sub.up{bottom:380px}
+/* on-screen text (signs, titles) goes at the top, as on Crunchyroll, so it never stacks with the dialogue */
+#ssub{position:absolute;left:200px;right:200px;top:70px;text-align:center;font-size:44px;line-height:58px;color:#fff;font-family:"Fira Sans",Arial,sans-serif;text-shadow:-3px -3px 0 #000,0 -3px 0 #000,3px -3px 0 #000,3px 0 0 #000,3px 3px 0 #000,0 3px 0 #000,-3px 3px 0 #000,-3px 0 0 #000}
 #buf{display:none;position:absolute;left:910px;top:490px;width:84px;height:84px;border:8px solid rgba(255,255,255,.22);border-top-color:#a855f7;border-radius:50%;box-shadow:0 0 0 22px rgba(0,0,0,.4);-webkit-animation:buf-spin .9s linear infinite;animation:buf-spin .9s linear infinite}
 @-webkit-keyframes buf-spin{to{-webkit-transform:rotate(360deg)}}
 @keyframes buf-spin{to{transform:rotate(360deg)}}

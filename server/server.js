@@ -299,9 +299,16 @@ async function signCues(sess, ai, covered) {
   }));
   const pad = 250;
   const quiet = c => covered.some(([a, b]) => c.start >= a && c.end <= b)
-    && !ai.some(x => x.start < c.end + pad && x.end > c.start - pad);
-  return (await sess.signFiles).map(f => f.filter(quiet)).reduce((best, f) => f.length > best.length ? f : best, []);
+    && (looksLikeSign(c.text) || !ai.some(x => x.start < c.end + pad && x.end > c.start - pad));
+  return (await sess.signFiles).map(f => f.filter(quiet)).reduce((best, f) => f.length > best.length ? f : best, [])
+    .map(c => Object.assign({ sign: true }, c));
 }
+// Lines formatted the way subtitlers write on-screen text are kept even while someone talks: "-England, 1868-",
+// "[Sign text]", "Episode 2: ...", and bare one-word sound effects ("Menacing", "Wham"; spoken one-word lines
+// carry punctuation: "Dio!"). Tried telling signs apart by comparing each line with a translation of the Japanese
+// audio instead: too noisy (a quarter of the dialogue looked like signs).
+// shortcut: rules learned from JoJo's subtitle files; other shows may format signs differently.
+const looksLikeSign = t => /^-[^-].*-$|^\[.*\]$|^(episode|chapter)\s+\d+/i.test(t) || /^[A-Z][a-z]+$/.test(t);
 
 // ---------- admin page (open on your PC) ----------
 function adminPage() {

@@ -565,8 +565,8 @@
   }
   function selectSub(i) {
     var req = ++P.subReq;
-    P.subSel = i; P.cues = []; P.cueText = '';
-    showSub('');
+    P.subSel = i; P.cues = []; P.cueText = ''; P.signText = '';
+    showSub(''); showSign('');
     if (i < 0 || !P.subs[i]) return;
     if (P.subs[i].live) { toast('Starting live captions...', 3000); pollCaptions(req, P.subs[i]); return; }
     var x = new XMLHttpRequest();
@@ -599,14 +599,22 @@
     x.onerror = x.ontimeout = function () { if (req === P.subReq) setTimeout(function () { pollCaptions(req, sub); }, 5000); };
     x.send();
   }
+  function showSign(txt) {
+    var s = $('ssub');
+    s.innerHTML = '';
+    if (!txt) return;
+    var lines = String(txt).replace(/<[^>]+>/g, '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) { if (i) s.appendChild(document.createElement('br')); s.appendChild(document.createTextNode(lines[i])); }
+  }
   function drawCue(ms) {
     if (P.subSel < 0) return;
-    var active = [];
+    var active = [], signs = [];
     for (var i = 0; i < P.cues.length; i++) {
-      if (ms >= P.cues[i].start && ms < P.cues[i].end) active.push(P.cues[i].text);
+      if (ms >= P.cues[i].start && ms < P.cues[i].end) (P.cues[i].sign ? signs : active).push(P.cues[i].text);
     }
-    var text = active.join('\n');
+    var text = active.join('\n'), sign = signs.join('\n');
     if (text !== P.cueText) { P.cueText = text; showSub(text); }
+    if (sign !== P.signText) { P.signText = sign; showSign(sign); }
   }
   function playTrack(track) {
     // hosts can carry differently timed copies, so stay on the same one to keep the position accurate
@@ -749,7 +757,7 @@
     $('buf').style.display = 'block';
     var m = (a.epMeta || {})[ep], epTitle = m && m.title && !/^Episode \d+$/i.test(m.title) ? m.title : '';
     $('otitle').textContent = epTitle ? 'E' + ep + '  ·  ' + epTitle : 'Episode ' + ep;
-    showSub(''); showOsd();
+    showSub(''); showSign(''); showOsd();
     function trySource() {
       var source = P.track.sources[P.srcIdx];
       P.subs = source.subtitles.concat(source.captions ? [{ label: 'Live captions (AI)', url: source.captions, live: true }] : []);
