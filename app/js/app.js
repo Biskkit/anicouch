@@ -679,10 +679,12 @@
     clearTimeout(P.hideT);
     P.ui = 'hidden';
     $('osd').style.display = 'none';
+    $('sub').className = '';
   }
   function showOsd() {
     if (P.ui === 'hidden') P.ui = 'bar';
     $('osd').style.display = 'block';
+    $('sub').className = 'up';
     drawRow();
     updateOsd();
     clearTimeout(P.hideT);
@@ -970,10 +972,11 @@
     P.pcols = panelColumns();
     P.pcol = 0;
     P.pi = [0, 0];
-    for (var c = 0; c < 2; c++) for (var i = 0; i < P.pcols[c].length; i++) if (P.pcols[c][i].on) P.pi[c] = i;
+    for (var c = 0; c < 2; c++) for (var i = 0; i < P.pcols[c].length; i++) if (P.pcols[c][i].on) { P.pi[c] = i; break; }
     clearTimeout(P.hideT);
     P.ui = 'panel';
     $('osd').style.display = 'none';
+    $('sub').className = '';
     drawPanel();
     $('panel').style.display = 'block';
   }
