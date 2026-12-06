@@ -561,13 +561,14 @@
     var want = getPref().sub;
     if (want === 'off') return -1;
     for (var i = 0; want && i < P.subs.length; i++) if (P.subs[i].label === want) return i;
-    return P.track.name === 'sub' && P.subs.length ? 0 : -1;
+    return P.track.name === 'sub' && P.subs.length && !P.subs[0].live ? 0 : -1;
   }
   function selectSub(i) {
     var req = ++P.subReq;
     P.subSel = i; P.cues = []; P.cueText = '';
     showSub('');
     if (i < 0 || !P.subs[i]) return;
+    if (P.subs[i].live) { toast('Starting live captions...', 3000); pollCaptions(req, P.subs[i]); return; }
     var x = new XMLHttpRequest();
     x.open('GET', P.subs[i].url);
     x.timeout = 25000;
@@ -577,6 +578,25 @@
       if (!P.cues.length) toast('Could not load subtitles: ' + P.subs[i].label, 4000);
     };
     x.onerror = x.ontimeout = function () { if (req === P.subReq) toast('Could not load subtitles', 4000); };
+    x.send();
+  }
+  // AI captions are transcribed on the PC while we watch: re-fetch every 2 s (sending the position, so the
+  // part being watched goes first) until the whole episode is done
+  function pollCaptions(req, sub) {
+    if (req !== P.subReq || !P.on) return;
+    var a = P.audio.filter(function (t) { return t.index === P.audioCur; })[0];
+    var x = new XMLHttpRequest();
+    x.open('GET', sub.url + '?pos=' + Math.round(P.pos) + '&audio=' + encodeURIComponent(a ? a.label : ''));
+    x.timeout = 25000;
+    x.onload = function () {
+      if (req !== P.subReq) return;
+      var d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) {}
+      if (d && d.cues) P.cues = d.cues;
+      if (!d || d.error) { toast('Live captions failed' + (d && d.error ? ': ' + d.error : ''), 5000); return; }
+      if (!d.done) setTimeout(function () { pollCaptions(req, sub); }, 2000);
+    };
+    x.onerror = x.ontimeout = function () { if (req === P.subReq) setTimeout(function () { pollCaptions(req, sub); }, 5000); };
     x.send();
   }
   function drawCue(ms) {
@@ -707,6 +727,7 @@
   }
   function selectAudio(t) {
     try { av.setSelectTrack('AUDIO', t.index); P.audioCur = t.index; } catch (e) {}
+    if (P.subs[P.subSel] && P.subs[P.subSel].live) selectSub(P.subSel); // caption the new language
   }
   function startPlayer(a, ep, info) {
     if (!av) { toast('AVPlay not available - run this app on the TV', 6000); return; }
@@ -729,7 +750,7 @@
     showSub(''); showOsd();
     function trySource() {
       var source = P.track.sources[P.srcIdx];
-      P.subs = source.subtitles;
+      P.subs = source.subtitles.concat(source.captions ? [{ label: 'Live captions (AI)', url: source.captions, live: true }] : []);
       selectSub(defaultSub());
       refreshPanel();
       try { av.stop(); } catch (e) {}

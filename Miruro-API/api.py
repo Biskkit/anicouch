@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 from curl_cffi.requests import AsyncSession
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
+import captions
 
 _proxy_session: AsyncSession = None
 
@@ -118,8 +119,7 @@ async def _fetch_raw_episodes(anilist_id: int) -> dict:
 async def get_episodes(anilist_id: int):
     return await _fetch_raw_episodes(anilist_id)
 
-@app.get("/proxy")
-async def proxy_url(url: str, referer: str = ""):
+def _proxy_headers(referer: str) -> dict:
     h = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0",
         "Accept": "*/*",
@@ -132,7 +132,11 @@ async def proxy_url(url: str, referer: str = ""):
             h["Origin"] = f"{parsed.scheme}://{parsed.netloc}"
         except Exception:
             pass
-    r = await _proxy_session.get(url, headers=h, stream=True)
+    return h
+
+@app.get("/proxy")
+async def proxy_url(url: str, referer: str = ""):
+    r = await _proxy_session.get(url, headers=_proxy_headers(referer), stream=True)
     if r.status_code != 200:
         raise HTTPException(status_code=r.status_code, detail=f"proxy upstream {r.status_code}")
     media_type = r.headers.get("content-type", "application/octet-stream")
@@ -140,6 +144,16 @@ async def proxy_url(url: str, referer: str = ""):
         async for chunk in r.aiter_content(chunk_size=65536):
             yield chunk
     return StreamingResponse(_stream(), media_type=media_type)
+
+@app.get("/captions")
+async def get_captions(url: str, referer: str = "", pos: float = 0, audio: str = ""):
+    """Live AI captions for an HLS stream (see captions.py); pos is the playback position in ms."""
+    async def get(u):
+        r = await _proxy_session.get(u, headers=_proxy_headers(referer), timeout=20)
+        if r.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"upstream {r.status_code}")
+        return r.content
+    return await captions.poll(url, get, pos / 1000, audio)
 
 @app.get("/play/{catalog_id}/{episode_number}")
 async def get_play(catalog_id: str, episode_number: int, track: str = "ssub"):

@@ -2,3 +2,6 @@ fastapi
 httpx
 uvicorn
 curl_cffi
+faster-whisper
+nvidia-cublas-cu12; sys_platform != "darwin"
+nvidia-cudnn-cu12==9.*; sys_platform != "darwin"

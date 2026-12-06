@@ -272,6 +272,37 @@ async function probeSource(src) {
   } catch (e) { return false; }
 }
 
+// AI captions only hear speech, so on-screen text (title cards, signs, letters) is taken from the official
+// English subtitles: their lines that fall where the captions found nobody talking. Of all the English files
+// the stream offers, the one contributing the most such lines wins (some files leave signs out).
+// shortcut: a dialogue line the dub moved to a silent moment also slips through; acceptable so far.
+const srtTime = t => { const m = t.match(/(\d+):(\d+):(\d+)[,.](\d+)/); return m ? ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4] : 0; };
+function parseSrtCues(text) {
+  const out = [];
+  for (const block of toSrt(text).split(/\n\n+/)) {
+    const lines = block.split('\n');
+    const i = lines.findIndex(l => l.indexOf('-->') !== -1);
+    if (i < 0) continue;
+    const [a, b] = lines[i].split('-->');
+    const txt = lines.slice(i + 1).join('\n').replace(/\{[^}]*\}|<[^>]+>/g, '').trim();
+    if (txt && !/\b[a-z0-9-]+\.(lt|com|to|tv|net|org|me|top|io)\b/i.test(txt)) out.push({ start: srtTime(a), end: srtTime(b), text: txt }); // drop site watermarks
+  }
+  return out;
+}
+async function signCues(sess, ai, covered) {
+  sess.signFiles = sess.signFiles || Promise.all((sess.signs || []).map(async s => {
+    try {
+      const ref = s.headers.Referer || s.headers.referer || '';
+      const r = await fetch(MIRURO_API + '/proxy?url=' + encodeURIComponent(s.url) + (ref ? '&referer=' + encodeURIComponent(ref) : ''), { signal: AbortSignal.timeout(10000) });
+      return r.ok ? parseSrtCues(await r.text()) : [];
+    } catch (e) { return []; }
+  }));
+  const pad = 250;
+  const quiet = c => covered.some(([a, b]) => c.start >= a && c.end <= b)
+    && !ai.some(x => x.start < c.end + pad && x.end > c.start - pad);
+  return (await sess.signFiles).map(f => f.filter(quiet)).reduce((best, f) => f.length > best.length ? f : best, []);
+}
+
 // ---------- admin page (open on your PC) ----------
 function adminPage() {
   const addrs = [];
@@ -362,16 +393,21 @@ const server = http.createServer(async (req, res) => {
       } else {
         stream = await provider.resolve({ anilistId: parseInt(q.get('id'), 10), episode: parseInt(q.get('ep'), 10) });
       }
+      const engSubs = [];
+      for (const n of ['sub', 'dub']) for (const src of stream[n] || []) for (const t of src.subtitles || []) {
+        if (/^english/i.test(t.label) && !engSubs.some(e => e.url === t.url)) engSubs.push({ url: t.url, headers: src.headers || {} });
+      }
       const relaySource = src => {
         const sid = crypto.randomBytes(8).toString('hex');
         const headers = Object.assign({}, src.headers || {});
         if (headers.Referer && !headers.Origin) {
           try { headers.Origin = new URL(headers.Referer).origin; } catch (e) {}
         }
-        sessions.set(sid, { headers, created: Date.now() });
+        sessions.set(sid, { headers, created: Date.now(), signs: engSubs });
         return {
           host: new URL(src.url).host,
           url: origin + '/r/' + sid + '/' + b64(src.url) + (/\.m3u8(\?|$)/i.test(src.url) ? '/index.m3u8' : ''),
+          captions: origin + '/cap/' + sid + '/' + b64(src.url),
           subtitles: (src.subtitles || []).map(s => ({ label: s.label, url: origin + '/sub/' + sid + '/' + b64(s.url) + '.srt' }))
         };
       };
@@ -392,6 +428,20 @@ const server = http.createServer(async (req, res) => {
 
     m = p.match(/^\/r\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
     if (m) return relay(req, res, m[1], unb64(m[2]), origin, false);
+    // live AI captions of this source's audio, transcribed by the Python API (captions.py)
+    m = p.match(/^\/cap\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
+    if (m) {
+      const sess = sessions.get(m[1]);
+      if (!sess) return json(res, { error: 'session expired' }, 410);
+      const referer = sess.headers.Referer || sess.headers.referer || '';
+      try {
+        const r = await fetch(MIRURO_API + '/captions?url=' + encodeURIComponent(unb64(m[2])) + '&referer=' + encodeURIComponent(referer)
+          + '&pos=' + (parseInt(q.get('pos'), 10) || 0) + '&audio=' + encodeURIComponent(q.get('audio') || ''));
+        const d = await r.json();
+        if (d.cues && d.covered) d.cues = d.cues.concat(await signCues(sess, d.cues, d.covered)).sort((a, b) => a.start - b.start);
+        return json(res, d, r.status);
+      } catch (e) { return json(res, { error: e.message }, 502); }
+    }
     m = p.match(/^\/sub\/([0-9a-f]+)\/([A-Za-z0-9_-]+)/);
     if (m) return relay(req, res, m[1], unb64(m[2]), origin, true);
 
