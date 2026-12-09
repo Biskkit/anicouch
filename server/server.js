@@ -145,9 +145,13 @@ async function relay(req, res, sid, target, origin, isSub) {
   // Route through Python proxy (curl_cffi) so CDN Cloudflare checks pass
   const referer = s.headers && (s.headers.Referer || s.headers.referer) || '';
   const proxyUrl = MIRURO_API + '/proxy?url=' + encodeURIComponent(target) + (referer ? '&referer=' + encodeURIComponent(referer) : '');
-  let up;
-  try { up = await fetch(proxyUrl, { redirect: 'follow' }); }
-  catch (e) { res.writeHead(502); return res.end('upstream error: ' + e.message); }
+  // A failed segment makes the TV skip ahead (an abrupt cut), so retry before giving up.
+  let up, err;
+  for (let i = 0; i < 3 && !(up && up.status < 500); i++) {
+    try { up = await fetch(proxyUrl, { redirect: 'follow' }); err = null; }
+    catch (e) { err = e; }
+  }
+  if (err) { res.writeHead(502); return res.end('upstream error: ' + err.message); }
   if (!up.body) { res.writeHead(up.status); return res.end(); }
 
   const reader = up.body.getReader();
@@ -172,12 +176,27 @@ async function relay(req, res, sid, target, origin, isSub) {
     return res.end(body);
   }
 
+  // A mirror missing a segment answers with a tiny placeholder image instead of video; the TV would just skip it
+  // (episode 324 dub), so fail loudly and let the app try the next source.
+  const b = first.value;
+  const isImage = !!b && b.length > 3 && ((b[0] === 0x89 && b[1] === 0x50) || (b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) || (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46) || (b[0] === 0x42 && b[1] === 0x4d)); // png jpeg gif webp bmp
+  let size = +up.headers.get('content-length') || Infinity, more = null;
+  if (isImage && size === Infinity && b.length < 4096) { // no length header: the body ends here if nothing follows
+    if (first.done) size = b.length;
+    else { more = await reader.read(); if (more.done) size = b.length; }
+  }
+  if (isImage && size < 4096) {
+    reader.cancel().catch(() => {});
+    console.log('placeholder segment', target.split('?')[0].split('/').pop());
+    res.writeHead(502); return res.end('segment missing');
+  }
   const h = {};
   for (const k of ['content-type', 'content-range', 'accept-ranges']) if (up.headers.get(k)) h[k] = up.headers.get(k);
   if (up.headers.get('content-length') && !up.headers.get('content-encoding')) h['content-length'] = up.headers.get('content-length');
   res.writeHead(up.status, h);
   try {
     if (first.value) res.write(first.value);
+    if (more && !more.done) res.write(more.value);
     if (first.done) return res.end();
     for (;;) {
       const n = await reader.read();
