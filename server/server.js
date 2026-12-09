@@ -167,7 +167,7 @@ async function relay(req, res, sid, target, origin, isSub) {
     return res.end(body);
   }
   if (isSub) {
-    const body = toSrt(await readAll());
+    const body = markSigns(toSrt(await readAll()));
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     return res.end(body);
   }
@@ -289,14 +289,21 @@ function parseSrtCues(text) {
   }
   return out;
 }
-async function signCues(sess, ai, covered) {
-  sess.signFiles = sess.signFiles || Promise.all((sess.signs || []).map(async s => {
+// Parsed English subtitle files, kept per URL so the same file isn't downloaded for every poll or episode load.
+const englishFiles = new Map();
+function englishCues(s) {
+  if (englishFiles.size > 300) englishFiles.clear();
+  if (!englishFiles.has(s.url)) englishFiles.set(s.url, (async () => {
     try {
       const ref = s.headers.Referer || s.headers.referer || '';
       const r = await fetch(MIRURO_API + '/proxy?url=' + encodeURIComponent(s.url) + (ref ? '&referer=' + encodeURIComponent(ref) : ''), { signal: AbortSignal.timeout(10000) });
       return r.ok ? parseSrtCues(await r.text()) : [];
     } catch (e) { return []; }
-  }));
+  })());
+  return englishFiles.get(s.url);
+}
+async function signCues(sess, ai, covered) {
+  sess.signFiles = sess.signFiles || Promise.all((sess.signs || []).map(englishCues));
   const pad = 250;
   const quiet = c => covered.some(([a, b]) => c.start >= a && c.end <= b)
     && (looksLikeSign(c.text) || !ai.some(x => x.start < c.end + pad && x.end > c.start - pad));
@@ -308,6 +315,34 @@ async function signCues(sess, ai, covered) {
 // dialogue looked like signs).
 const SIGN_FORMATS = require('./sign-formats');
 const looksLikeSign = t => SIGN_FORMATS.some(re => re.test(t.trim()));
+
+// A track's "English" subtitle comes from whichever source is playing, and many sources' files leave the signs
+// out. Offer the English file with the most sign lines (looksLikeSign) as "English" on every source of that track.
+// Only files from the same track are used: the sub and dub versions get differently worded subtitles, and a
+// sub file next to dub audio wouldn't match what is said.
+async function useSignedSubs(stream, track) {
+  const files = [];
+  for (const src of stream[track] || []) for (const t of src.subtitles || []) {
+    if (/^english/i.test(t.label) && !files.some(f => f.url === t.url)) files.push({ url: t.url, headers: src.headers || {} });
+  }
+  const cues = await Promise.all(files.map(englishCues));
+  const score = i => cues[i].filter(c => looksLikeSign(c.text)).length;
+  const best = files.reduce((b, f, i) => score(i) > score(b) ? i : b, 0);
+  if (!files.length || !score(best)) return;
+  stream[track].forEach(src => {
+    const own = (src.subtitles || []).find(t => /^english/i.test(t.label));
+    if (own && score(files.findIndex(f => f.url === own.url)) >= score(best)) return;
+    src.subtitles = [{ label: 'English', url: files[best].url, headers: files[best].headers }].concat((src.subtitles || [])
+      .filter(t => t.url !== files[best].url).map(t => t === own ? { label: t.label + ' (source)', url: t.url } : t));
+  });
+}
+// Mark sign lines with {\an8} (top-centre, as in ASS subtitles); the TV draws those at the top of the screen.
+const markSigns = srt => srt.split(/\n\n+/).map(b => {
+  const l = b.split('\n'), i = l.findIndex(x => x.indexOf('-->') !== -1);
+  if (i < 0 || i === l.length - 1) return b;
+  if (looksLikeSign(l.slice(i + 1).join('\n').replace(/\{[^}]*\}|<[^>]+>/g, '').trim())) l[i + 1] = '{\\an8}' + l[i + 1];
+  return l.join('\n');
+}).join('\n\n');
 
 // ---------- admin page (open on your PC) ----------
 function adminPage() {
@@ -410,22 +445,29 @@ const server = http.createServer(async (req, res) => {
           try { headers.Origin = new URL(headers.Referer).origin; } catch (e) {}
         }
         sessions.set(sid, { headers, created: Date.now(), signs: engSubs });
+        // a subtitle borrowed from another source needs that source's headers
+        const subSid = t => {
+          if (!t.headers) return sid;
+          const id = crypto.randomBytes(8).toString('hex');
+          sessions.set(id, { headers: Object.assign({}, t.headers), created: Date.now() });
+          return id;
+        };
         return {
           host: new URL(src.url).host,
           url: origin + '/r/' + sid + '/' + b64(src.url) + (/\.m3u8(\?|$)/i.test(src.url) ? '/index.m3u8' : ''),
           captions: origin + '/cap/' + sid + '/' + b64(src.url),
-          subtitles: (src.subtitles || []).map(s => ({ label: s.label, url: origin + '/sub/' + sid + '/' + b64(s.url) + '.srt' }))
+          subtitles: (src.subtitles || []).map(s => ({ label: s.label, url: origin + '/sub/' + subSid(s) + '/' + b64(s.url) + '.srt' }))
         };
       };
       const order = stream.preferred === 'dub' ? ['dub', 'sub'] : ['sub', 'dub'];
       // Probe all sources at once and answer as soon as one fully delivers its first segment: that one goes
       // first, sources already known dead (banned or stalled CDN) go last, unfinished ones keep their order.
-      await Promise.all(order.filter(n => stream[n] && stream[n].length).map(async n => {
+      await Promise.all([useSignedSubs(stream, 'sub'), useSignedSubs(stream, 'dub')].concat(order.filter(n => stream[n] && stream[n].length).map(async n => {
         const ok = stream[n].map(() => null);
         const win = await Promise.any(stream[n].map((s, i) => probeSource(s).then(r => (ok[i] = r) ? i : Promise.reject()))).catch(() => -1);
         const rank = i => i === win ? 0 : ok[i] === false ? 2 : 1;
         stream[n] = stream[n].map((s, i) => i).sort((a, b) => rank(a) - rank(b) || a - b).map(i => stream[n][i]);
-      }));
+      })));
       return json(res, {
         tracks: order.filter(n => stream[n] && stream[n].length).map(n => ({ name: n, sources: stream[n].map(relaySource) })),
         skip: stream.skip || []

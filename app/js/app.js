@@ -539,7 +539,8 @@
       for (var j = 0; j < lines.length; j++) {
         var m = time.exec(lines[j]);
         if (!m) continue;
-        cues.push({ start: toMs(m, 1), end: toMs(m, 5), text: lines.slice(j + 1).join('\n').replace(/\{[^}]*\}/g, '') });
+        var raw = lines.slice(j + 1).join('\n');
+        cues.push({ start: toMs(m, 1), end: toMs(m, 5), text: raw.replace(/\{[^}]*\}/g, ''), sign: /^\{\\an8\}/.test(raw) });
         break;
       }
     }
