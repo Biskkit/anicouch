@@ -1,6 +1,7 @@
 # AniCouch
 
 An anime streaming app for 2017 Samsung Smart TVs (Tizen 3.0, Chromium 47), with live AI captions.
+Episodes are streamed from [Miruro](https://www.miruro.tv); the catalog comes from [AniList](https://anilist.co).
 
 > **Disclaimer:** this is a personal project for educational purposes. It hosts and distributes no video.
 > It is not affiliated with Samsung, AniList, Miruro or any content owner. You are responsible for how you use it
@@ -26,6 +27,40 @@ An anime streaming app for 2017 Samsung Smart TVs (Tizen 3.0, Chromium 47), with
 
 The TV talks only to the Node server (port 8080), which starts the Python service itself.
 
+## Reverse-engineering Miruro
+
+Miruro publishes no API, so `Miruro-API/api.py` talks to the one its website uses (`miruro.tv/api/v1`).
+
+### Decoding the responses
+
+The browser's network requests showed the endpoints, but they answer with unreadable `application/octet-stream` data.
+Deobfuscating the site's JavaScript bundle showed why: each response is gzipped JSON, XORed with a repeating key
+(`miruro/catalog`). Undoing the XOR leaves the gzip signature `1f 8b`, and decompressing gives plain JSON:
+
+```python
+for i in range(len(data)):
+    data[i] ^= XOR_KEY[i % len(XOR_KEY)]
+return json.loads(gzip.decompress(bytes(data)))
+```
+
+### Getting past Cloudflare
+
+A plain HTTP client gets blocked. Two things get requests through:
+
+- the `cf_clearance` cookie that Cloudflare gave your own Firefox, read from a copy of its cookie database
+- [curl_cffi](https://github.com/lexiforest/curl_cffi), which imitates Firefox's TLS fingerprint, with matching browser headers
+
+This does not solve Cloudflare's challenge; it reuses the pass your browser already earned.
+
+### From a show to a stream
+
+1. The AniList ID is turned into a title, searched on Miruro, and matched back by ID.
+2. Miruro returns the episode list, then each episode's HLS sources, subtitles and intro/outro times.
+3. The Node server tests the sources and relays one to the TV, adding the headers the TV cannot send.
+   Some CDNs hide video segments behind a fake image header, which is skipped when the server inspects them.
+
+Because all of this is unofficial, it can break whenever Miruro changes.
+
 ## Requirements
 
 - Node.js 18 or newer, Python 3, ffmpeg, Firefox
@@ -44,7 +79,9 @@ node server/server.js
 
 On Windows, use `Miruro-API\.venv` and `Miruro-API\.venv\Scripts\pip`.
 
-The stream lookup uses the Cloudflare cookie from your own Firefox profile, so visit the source site in Firefox first.
+Before the first run, open [miruro.tv](https://www.miruro.tv) in Firefox and let it load, so the cookie exists.
+If episodes fail with error 502, the cookie has expired: visit the site again.
+The requests identify as Firefox on Windows, so a cookie created on Linux may be rejected.
 The server prints the address to enter on the TV. Anyone on your network can use it, so do not expose it to the internet.
 
 To try the player with your own video, open that address in a browser, save an HLS (`.m3u8`) link,
