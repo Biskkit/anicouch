@@ -13,7 +13,8 @@ h2{font-size:30px;margin:28px 0 14px 0;color:#888;font-weight:600;letter-spacing
 
 /* header */
 .head{display:flex;align-items:center;justify-content:space-between;padding:32px 70px;border-bottom:1px solid #18182a}
-.logo{height:60px;width:auto}
+.brand{display:flex;align-items:center;font-size:44px;font-weight:700;color:#fff}
+.logo{height:60px;width:60px;margin-right:20px}
 .bar{display:flex;gap:16px}
 
 /* buttons */

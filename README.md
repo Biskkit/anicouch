@@ -1,41 +1,82 @@
-# AniCouch for Samsung Tizen (2017+ models, Tizen 3.0 compatible)
+# AniCouch
 
-Thin-client setup, like Jellyfin but nothing is stored:
-- server/  Node 18+ on your PC / Pi / NAS. Browses via AniList, resolves streams, relays HLS, saves progress.
-- app/     Tizen web app (ES5, no modern CSS). Plays through the TV's hardware player (AVPlay).
+An anime streaming app for 2017 Samsung Smart TVs (Tizen 3.0, Chromium 47), with live AI captions.
 
-## 1. Run the server
-    cd server
-    node server.js            # PORT=8080 by default
-It prints the address to type on the TV (e.g. 192.168.1.50:8080).
-Open that address in a PC browser to reach the admin page.
+> **Disclaimer:** this is a personal project for educational purposes. It hosts and distributes no video.
+> It is not affiliated with Samsung, AniList, Miruro or any content owner. You are responsible for how you use it
+> and for following the laws and terms of service that apply to you.
 
-## 2. Try the player first (no Miruro code needed)
-In the admin page paste any .m3u8 link (+ Referer if the CDN needs one) and Save.
-On the TV pick the "Test stream" tile.
+## Features
 
-## 3. Install the app on the TV
-1. Install Tizen Studio + TV Extensions. Samsung account login.
-2. TV: Apps -> type 12345 -> Developer mode ON, Host PC IP = your PC, reboot.
-3. Tizen Studio: Device Manager -> add the TV's IP, connect.
-4. Certificate Manager -> create a *Samsung* certificate (include the TV's DUID).
-5. File -> Import -> Tizen Project -> select the app folder. Run As -> Tizen Web Application.
-6. First launch asks for the server address.
+- Browse and search through AniList, with saved watch progress and per-show audio and subtitle choices
+- Remote-control navigation and the TV's hardware video player (AVPlay)
+- Intro and outro skipping
+- Live captions: Whisper transcribes the episode on your PC, starting where you are watching
+- On-screen text (signs, title cards) shown at the top of the screen
+- Stream checks before playback: sources are tested in parallel, and video the TV cannot decode
+  (found by reading the H.264 SPS) is tried last
 
-## Controls
-Arrows/OK navigate. Back = go back (or exit on home). In the player: Left/Right seek 10s, OK pause,
-Up = audio/subtitle menu, CH+/CH- next/previous episode, Back exits. Progress is saved every 15s
-and auto-advances to the next episode.
+## How it works
 
-## Miruro provider
-server/providers/miruro.js talks to a self-hosted copy of the open-source miruroapi (MIT):
-    git clone https://github.com/shineii86/miruroapi && cd miruroapi && npm install && npm start   (port 3000)
-    MIRURO_API=http://localhost:3000 node server.js          (optional: MIRURO_PROVIDER=kiwi MIRURO_CATEGORY=sub|dub)
-UNTESTED against the real API: the episodes JSON shape wasn't visible to me, so parsing is tolerant and
-errors list what was found. miruro.tv sits behind a Cloudflare check; if miruroapi gets blocked, that's a
-limit of that project, not something this app works around.
+| Part | What it does |
+|------|--------------|
+| `app/` | The TV app, in plain ES5 |
+| `server/` | Node.js server with no dependencies: catalog, HLS relay, subtitles, watch progress |
+| `Miruro-API/` | Python (FastAPI) service: stream lookup and Whisper captions |
 
-## Notes
-- Anyone on your LAN can use the server; don't expose it to the internet.
-- If Cloudflare blocks Node's requests, the provider may need extra headers/cookies.
-- Subtitles: external VTT is converted to SRT (untested on a real TV); in-stream tracks use the Up menu.
+The TV talks only to the Node server (port 8080), which starts the Python service itself.
+
+## Requirements
+
+- Node.js 18 or newer, Python 3, ffmpeg, Firefox
+- For captions: an NVIDIA GPU is recommended (tested on an RTX 3060 Ti under Linux). Without one, Whisper runs on the CPU.
+- For the TV: Tizen Studio with the TV extensions, and a signing certificate
+
+## Running the server
+
+```sh
+# Linux, once
+python3 -m venv Miruro-API/.venv-linux
+Miruro-API/.venv-linux/bin/pip install -r Miruro-API/requirements.txt
+
+node server/server.js
+```
+
+On Windows, use `Miruro-API\.venv` and `Miruro-API\.venv\Scripts\pip`.
+
+The stream lookup uses the Cloudflare cookie from your own Firefox profile, so visit the source site in Firefox first.
+The server prints the address to enter on the TV. Anyone on your network can use it, so do not expose it to the internet.
+
+To try the player with your own video, open that address in a browser, save an HLS (`.m3u8`) link,
+and pick **Test stream** on the TV.
+
+## Installing on the TV
+
+1. On the TV, open **Apps**, type `12345`, turn on Developer mode, enter your PC's IP and restart the TV.
+2. Create a signing profile in the Tizen Certificate Manager.
+3. Package and install:
+
+```sh
+(cd app && zip -r ../AniCouch.wgt .)
+tizen package -t wgt -s <profile> -- AniCouch.wgt
+sdb connect <tv-ip>
+tizen install -n AniCouch.wgt -s <tv-ip>:26101
+```
+
+## Player controls
+
+| Remote | Action |
+|--------|--------|
+| Left / Right | Seek 10 seconds |
+| Rewind / Fast forward | Seek 30 seconds |
+| OK | Pause, or skip the intro or outro when the button is showing |
+| Up / Down | Show the controls and move to the button row (audio and subtitles) |
+| Channel up / down | Next or previous episode |
+| Back | Close the menu or leave the player |
+
+## Credits
+
+- Catalog data from [AniList](https://anilist.co)
+- The Python service began from [walterwhite-69/Miruro-API](https://github.com/walterwhite-69/Miruro-API)
+- Captions by [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+- Subtitle font: Fira Sans, under the [SIL Open Font License](app/fonts/OFL.txt)

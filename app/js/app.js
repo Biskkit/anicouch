@@ -258,8 +258,11 @@
     var tok = view;
     var h = el('div', 'head');
     var logo = document.createElement('img');
-    logo.src = 'logo.png'; logo.className = 'logo'; logo.alt = 'AniCouch';
-    h.appendChild(logo);
+    logo.src = 'logo.png'; logo.className = 'logo'; logo.alt = '';
+    var brand = el('div', 'brand');
+    brand.appendChild(logo);
+    brand.appendChild(el('span', '', 'AniCouch'));
+    h.appendChild(brand);
     var bar = el('div', 'bar');
     bar.appendChild(btn('Search', function () { show('search', {}, true); }));
     bar.appendChild(btn('Server', function () { show('setup', { manual: true }, true); }));
